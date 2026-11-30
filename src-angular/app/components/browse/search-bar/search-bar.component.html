@@ -246,7 +246,11 @@
 											</span>
 										</td>
 										<td>
-											<input type="text" class="input input-bordered join-item input-sm w-32" formControlName="hash" />
+											<input
+												type="text"
+												class="input input-bordered join-item input-sm w-32"
+												formControlName="hash"
+												[class.input-error]="rejectedFields().has('hash')" />
 										</td>
 									</tr>
 									<tr class="border-b-0">
@@ -258,7 +262,11 @@
 											</span>
 										</td>
 										<td>
-											<input type="text" class="input join-item input-bordered input-sm w-32" formControlName="trackHash" />
+											<input
+												type="text"
+												class="input join-item input-bordered input-sm w-32"
+												formControlName="trackHash"
+												[class.input-error]="rejectedFields().has('trackHash')" />
 										</td>
 									</tr>
 								</tbody>
@@ -392,6 +400,9 @@
 								(click)="searchAdvanced()">
 								Search{{ advancedSearchForm.invalid && startValidation() ? ' ("Modified After" is invalid)' : '' }}
 							</button>
+							@for (error of advancedSearchErrors(); track $index) {
+								<p class="text-error text-sm max-w-48">{{ error.message }}</p>
+							}
 						</div>
 					</div>
 				</div>

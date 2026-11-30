@@ -10,6 +10,25 @@ import { DrumTypeName } from 'src-shared/UtilFunctions'
 
 const resultsPerPage = 25
 
+/** One invalid field of a search the API rejected. `message` is meant to be shown to the user as the API sent it. */
+export interface AdvancedSearchError {
+	message: string
+	path: (string | number)[]
+}
+
+function isAdvancedSearchError(value: unknown): value is AdvancedSearchError {
+	return _.isPlainObject(value)
+		&& typeof (value as Partial<AdvancedSearchError>).message === 'string'
+		&& Array.isArray((value as Partial<AdvancedSearchError>).path)
+		&& (value as AdvancedSearchError).path.every(part => typeof part === 'string' || typeof part === 'number')
+}
+
+/** @returns the invalid fields in the API's 400 response body `{ message: { message, path }[] }`, or none if `body` has another shape. */
+function parseAdvancedSearchErrors(body: unknown): AdvancedSearchError[] {
+	const messages = _.isPlainObject(body) ? (body as { message?: unknown }).message : undefined
+	return Array.isArray(messages) ? messages.filter(isAdvancedSearchError) : []
+}
+
 @Injectable({
 	providedIn: 'root',
 })
@@ -21,6 +40,8 @@ export class SearchService {
 	readonly isDefaultSearch = signal(true)
 	readonly isAdvancedSearch = signal(false)
 	readonly lastAdvancedSearch = signal<AdvancedSearch | null>(null)
+	/** What the API rejected in the last advanced search. Empty when that search was accepted, and after any other search. */
+	readonly advancedSearchErrors = signal<AdvancedSearchError[]>([])
 
 	readonly groupedSongs = signal<ChartData[][]>([])
 
@@ -105,6 +126,7 @@ export class SearchService {
 		this.searchLoading.set(true)
 		this.isDefaultSearch.set(search === '*')
 		this.isAdvancedSearch.set(false)
+		this.advancedSearchErrors.set([])
 
 		if (nextPage) {
 			this.currentPage.update(p => p + 1)
@@ -166,6 +188,7 @@ export class SearchService {
 		this.isDefaultSearch.set(false)
 		this.isAdvancedSearch.set(true)
 		this.lastAdvancedSearch.set(search)
+		this.advancedSearchErrors.set([])
 
 		if (nextPage) {
 			this.currentPage.update(p => p + 1)
@@ -183,6 +206,9 @@ export class SearchService {
 				if (err.status === 400 || retries-- <= 0) {
 					this.searchLoading.set(false)
 					console.log(err)
+					if (err.status === 400) {
+						this.showRejectedAdvancedSearch(err.error)
+					}
 					return throwError(() => err)
 				} else {
 					return timer(2000).pipe(mergeMap(() => caught))
@@ -215,6 +241,15 @@ export class SearchService {
 				})
 			})
 		)
+	}
+
+	/** Shows why the API rejected an advanced search, and clears the results of the search before it, which no longer match the form. */
+	private showRejectedAdvancedSearch(body: unknown) {
+		this.advancedSearchErrors.set(parseAdvancedSearchErrors(body))
+		const response = { found: 0, data: [] }
+		this.groupedSongs.set([])
+		this.songsResponse.set(response)
+		this.searchEvent.set({ type: 'new', response })
 	}
 
 	public getNextSearchPage() {

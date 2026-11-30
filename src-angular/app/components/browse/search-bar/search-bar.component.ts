@@ -42,6 +42,8 @@ export class SearchBarComponent implements OnInit, AfterViewInit {
 
 	// Reactive getters
 	searchLoading = computed(() => this.searchService.searchLoading())
+	advancedSearchErrors = computed(() => this.searchService.advancedSearchErrors())
+	rejectedFields = computed(() => new Set(this.advancedSearchErrors().map(error => error.path[0])))
 	instrument = computed(() => this.searchService.instrument())
 	difficulty = computed(() => this.searchService.difficulty())
 	drumType = computed(() => this.searchService.drumType())
