@@ -29,7 +29,9 @@
 			<div class="flex flex-1 flex-col gap-1">
 				<div>
 					<b>Charter: </b>
-					<a class="link link-hover" (click)="onSourceLinkClicked()">{{ selectedChart()!.charter | removeStyleTags }}</a>
+					<a class="link link-hover" (click)="onSourceLinkClicked()">
+						{{ selectedChart()!.charter | removeStyleTags }}<i class="bi bi-box-arrow-up-right text-xs ml-1"></i>
+					</a>
 				</div>
 				<div class="whitespace-nowrap">
 					<span class="font-bold">Length:</span>
@@ -122,9 +124,9 @@
 							}
 						</div>
 					}
-					<p class="font-bold whitespace-nowrap">Average NPS: {{ averageNps() || 'N/A' }}</p>
-					<p class="font-bold whitespace-nowrap">Maximum NPS: {{ maximumNps() }}</p>
-					<p class="font-bold whitespace-nowrap">Note Count: {{ noteCount() }}</p>
+					<p class="whitespace-nowrap"><span class="font-bold">Average NPS:</span> {{ averageNps() || 'N/A' }}</p>
+					<p class="whitespace-nowrap"><span class="font-bold">Maximum NPS:</span> {{ maximumNps() }}</p>
+					<p class="whitespace-nowrap"><span class="font-bold">Note Count:</span> {{ noteCount() }}</p>
 					<button class="btn btn-sm btn-neutral my-1 max-w-fit flex-nowrap" (click)="previewModal.showModal()">
 						<i class="bi bi-play text-lg text-neutral-content"></i>
 						Chart Preview
