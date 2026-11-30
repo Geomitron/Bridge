@@ -2,7 +2,7 @@ import { Injectable, signal, computed } from '@angular/core'
 
 import _ from 'lodash'
 import { ChartData } from 'src-shared/interfaces/search.interface'
-import { resolveChartFolderName } from 'src-shared/UtilFunctions'
+import { albumTrackText, resolveChartFolderName } from 'src-shared/UtilFunctions'
 
 import { DownloadProgress } from '../../../../src-shared/interfaces/download.interface'
 import { SettingsService } from './settings.service'
@@ -79,6 +79,7 @@ export class DownloadService {
 				genre: chart.genre ?? 'Unknown Genre',
 				year: chart.year ?? 'Unknown Year',
 				charter: chart.charter ?? 'Unknown Charter',
+				albumTrack: albumTrackText(chart.album_track),
 			}
 			this.downloads.update(downloads => [...downloads, {
 				md5: chart.md5,

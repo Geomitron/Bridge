@@ -13,6 +13,7 @@ import { ReadableStream } from 'stream/web'
 import { inspect } from 'util'
 
 import { tempPath } from '../../../src-shared/Paths.js'
+import { ChartFolderFields } from '../../../src-shared/interfaces/download.interface.js'
 import { resolveChartFolderName } from '../../../src-shared/UtilFunctions.js'
 import { getSettings } from '../SettingsHandler.ipc.js'
 
@@ -69,7 +70,7 @@ export class ChartDownload {
 	constructor(
 		public readonly md5: string,
 		public readonly hasVideoBackground: boolean,
-		private chart: { name: string; artist: string; album: string; genre: string; year: string; charter: string },
+		private chart: ChartFolderFields,
 	) { }
 
 	on<T extends keyof ChartDownloadEvents>(event: T, listener: ChartDownloadEvents[T]) {

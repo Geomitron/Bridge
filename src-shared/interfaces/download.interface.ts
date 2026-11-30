@@ -1,3 +1,16 @@
+/**
+ * The chart properties a chart folder name template can use. Each is already text, with a placeholder when the chart has no value
+ * (except `albumTrack`, which is empty when the chart has none).
+ */
+export interface ChartFolderFields {
+	name: string
+	artist: string
+	album: string
+	genre: string
+	year: string
+	charter: string
+	albumTrack: string
+}
 
 /**
  * Represents a user's request to interact with the download system.
@@ -7,7 +20,7 @@ export interface Download {
 	md5: string
 	// Should be defined if action === 'add'
 	hasVideoBackground?: boolean
-	chart?: { name: string; artist: string; album: string; genre: string; year: string; charter: string }
+	chart?: ChartFolderFields
 }
 
 /**
@@ -15,7 +28,7 @@ export interface Download {
  */
 export interface DownloadProgress {
 	md5: string
-	chart: { name: string; artist: string; album: string; genre: string; year: string; charter: string }
+	chart: ChartFolderFields
 	header: string
 	body: string
 	percent: number | null

@@ -3,6 +3,7 @@ import _ from 'lodash'
 import sanitize from 'sanitize-filename'
 import { Difficulty, Instrument } from 'scan-chart'
 
+import { ChartFolderFields } from './interfaces/download.interface'
 import { ChartData } from './interfaces/search.interface'
 import { ThemeColors } from './interfaces/theme.interface'
 
@@ -284,9 +285,19 @@ export function appearsToBeChartFolder(extensions: string[]) {
 	return containsNotes || containsAudio
 }
 
+/** The `album_track` the chart data has for a chart whose song.ini sets none (Clone Hero's own default for an unset track). */
+const unsetAlbumTrack = 16000
+
+/**
+ * @returns the chart's track number on its album as it appears in a chart folder name: no padding, and empty when the chart has none.
+ */
+export function albumTrackText(albumTrack: number | null | undefined) {
+	return albumTrack === null || albumTrack === undefined || albumTrack === unsetAlbumTrack ? '' : albumTrack.toString()
+}
+
 export function resolveChartFolderName(
 	chartFolderName: string,
-	chart: { name: string; artist: string; album: string; genre: string; year: string; charter: string },
+	chart: ChartFolderFields,
 ) {
 	if (_.sumBy(chartFolderName.split('/'), n => n.length) === 0) {
 		chartFolderName = '{artist} - {name} ({charter})'
@@ -300,7 +311,8 @@ export function resolveChartFolderName(
 			.replace(/\{album\}/g, chart.album)
 			.replace(/\{genre\}/g, chart.genre)
 			.replace(/\{year\}/g, chart.year)
-			.replace(/\{charter\}/g, chart.charter))
+			.replace(/\{charter\}/g, chart.charter)
+			.replace(/\{album_track\}/g, chart.albumTrack))
 
 		if (resolvedPath.length > 0) {
 			resolvedPathParts.push(resolvedPath)

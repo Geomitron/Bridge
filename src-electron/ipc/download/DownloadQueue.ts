@@ -1,3 +1,4 @@
+import { ChartFolderFields } from '../../../src-shared/interfaces/download.interface.js'
 import { emitIpcEvent } from '../../main.js'
 import { ChartDownload } from './ChartDownload.js'
 
@@ -19,7 +20,7 @@ export class DownloadQueue {
 	add(
 		md5: string,
 		hasVideoBackground: boolean,
-		chart: { name: string; artist: string; album: string; genre: string; year: string; charter: string },
+		chart: ChartFolderFields,
 	) {
 		if (!this.isChartInQueue(md5)) {
 			const chartDownload = new ChartDownload(md5, hasVideoBackground, chart)
@@ -85,7 +86,7 @@ export class DownloadQueue {
 
 		emitIpcEvent('downloadQueueUpdate', {
 			md5,
-			chart: { name: '', artist: '', album: '', genre: '', year: '', charter: '' },
+			chart: { name: '', artist: '', album: '', genre: '', year: '', charter: '', albumTrack: '' },
 			header: '',
 			body: '',
 			percent: null,
