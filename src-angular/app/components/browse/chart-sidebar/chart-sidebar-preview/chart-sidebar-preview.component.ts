@@ -53,11 +53,6 @@ export class ChartSidebarPreviewComponent implements OnDestroy {
 		return `https://files.enchor.us/${chart.md5}${chart.hasVideoBackground ? '_novideo' : ''}.sng`
 	}
 
-	private getInitialSeekPercent(): number {
-		const chart = this.selectedChart()
-		return (chart.preview_start_time ?? 0) / (chart.song_length ?? 5 * 60 * 1000)
-	}
-
 	private async loadChart() {
 		if (!this.player) return
 
@@ -66,7 +61,6 @@ export class ChartSidebarPreviewComponent implements OnDestroy {
 				url: this.getChartUrl(),
 				instrument: this.instrument(),
 				difficulty: this.difficulty(),
-				initialSeekPercent: this.getInitialSeekPercent(),
 			})
 			this.isLoaded = true
 		} catch (error) {
