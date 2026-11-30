@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostBinding, OnInit, Renderer2, ViewChild, signal, computed, inject, effect } from '@angular/core'
+import { Component, DestroyRef, ElementRef, HostBinding, OnInit, Renderer2, ViewChild, signal, computed, inject, effect } from '@angular/core'
 import { ReactiveFormsModule, FormControl } from '@angular/forms'
 import { NgClass, NgStyle } from '@angular/common'
 
@@ -40,7 +40,8 @@ export class ChartSidebarComponent implements OnInit {
 
 	@HostBinding('class.contents') contents = true
 
-	@ViewChild('menu') menu: ElementRef
+	@ViewChild('menu') menu?: ElementRef<HTMLElement>
+	@ViewChild('menuButton') menuButton?: ElementRef<HTMLElement>
 	@ViewChild('libraryDirectoryErrorModal') libraryDirectoryErrorModal: ElementRef<HTMLDialogElement>
 
 	shortInstrumentDisplay = shortInstrumentDisplay
@@ -48,7 +49,7 @@ export class ChartSidebarComponent implements OnInit {
 	private guitarlikeInstruments: Instrument[] = [
 		'guitar', 'guitarcoop', 'rhythm', 'bass', 'keys', 'guitarghl', 'guitarcoopghl', 'rhythmghl', 'bassghl',
 	]
-	private unlisten?: () => void
+	private removeMenuListeners?: () => void
 
 	albumLoading = signal(true)
 	iconLoading = signal(true)
@@ -235,6 +236,8 @@ export class ChartSidebarComponent implements OnInit {
 				this.isInLibrary.set(false)
 			}
 		}, { allowSignalWrites: true })
+
+		inject(DestroyRef).onDestroy(() => this.removeMenuListeners?.())
 	}
 
 	ngOnInit() {
@@ -365,17 +368,46 @@ export class ChartSidebarComponent implements OnInit {
 		}
 	}
 
-	showMenu() {
-		this.menuVisible.set(true)
-		this.unlisten = this.renderer.listen('window', 'click', (e: Event) => {
-			if (this.menuVisible() && !(this.menu.nativeElement as HTMLElement).contains(e.target as HTMLElement)) {
-				this.menuVisible.set(false)
-				if (this.unlisten) {
-					this.unlisten()
-					this.unlisten = undefined
-				}
+	/**
+	 * Toggles the menu when the "..." button is clicked. Clicks inside the open menu leave it open.
+	 */
+	onMenuClick(event: MouseEvent) {
+		if (event.target instanceof Element && event.target.closest('.dropdown-content')) { return }
+		this.toggleMenu()
+	}
+
+	toggleMenu() {
+		this.setMenuVisible(!this.menuVisible())
+	}
+
+	/**
+	 * While the menu is open, a click outside it or the Escape key closes it.
+	 */
+	private setMenuVisible(visible: boolean) {
+		if (!visible && this.menu?.nativeElement.contains(document.activeElement)) {
+			// Keep keyboard focus on the button instead of losing it in the hidden menu
+			this.menuButton?.nativeElement.focus()
+		}
+		this.menuVisible.set(visible)
+		this.removeMenuListeners?.()
+		this.removeMenuListeners = undefined
+		if (!visible) { return }
+
+		const removeClickListener = this.renderer.listen('window', 'click', (event: MouseEvent) => {
+			if (!(event.target instanceof Node && this.menu?.nativeElement.contains(event.target))) {
+				this.setMenuVisible(false)
 			}
 		})
+		const removeKeydownListener = this.renderer.listen('window', 'keydown', (event: KeyboardEvent) => {
+			// A dialog opened from the menu closes itself on Escape and leaves the menu open
+			if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('dialog'))) {
+				this.setMenuVisible(false)
+			}
+		})
+		this.removeMenuListeners = () => {
+			removeClickListener()
+			removeKeydownListener()
+		}
 	}
 
 	setSelectedChart(chart: ChartData) {

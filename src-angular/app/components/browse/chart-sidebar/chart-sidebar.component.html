@@ -162,9 +162,18 @@
 			<div
 				#menu
 				class="cursor-pointer bg-neutral rounded-md join-item dropdown dropdown-top dropdown-end p-1 flex items-center"
-				(click)="showMenu()"
-				[class.dropdown-open]="menuVisible()">
-				<i class="bi bi-three-dots text-2xl px-1 text-neutral-content"></i>
+				(click)="onMenuClick($event)"
+				[class.dropdown-open]="menuVisible()"
+				[class.dropdown-close]="!menuVisible()">
+				<i
+					#menuButton
+					class="bi bi-three-dots text-2xl px-1 text-neutral-content"
+					role="button"
+					tabindex="0"
+					aria-haspopup="true"
+					[attr.aria-expanded]="menuVisible()"
+					(keydown.enter)="toggleMenu()"
+					(keydown.space)="$event.preventDefault(); toggleMenu()"></i>
 				<app-chart-sidebar-menu [chartVersions]="charts()![0]" (selectedVersionChanges)="setSelectedChart($event)" />
 			</div>
 			<dialog #libraryDirectoryErrorModal class="modal">
