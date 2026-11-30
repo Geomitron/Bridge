@@ -138,10 +138,7 @@ export class SearchService {
 
 				if (!nextPage) {
 					// Don't reload results if they are the same
-					const currentResponse = this.songsResponse()
-					if (this.groupedSongs().length > 0
-						&& _.xorBy(currentResponse!.data, response.data, r => r.chartId).length === 0
-						&& currentResponse!.found === response.found) {
+					if (this.groupedSongs().length > 0 && hasSameResults(this.songsResponse(), response)) {
 						return
 					} else {
 						this.groupedSongs.set([])
@@ -196,10 +193,7 @@ export class SearchService {
 
 				if (!nextPage) {
 					// Don't reload results if they are the same
-					const currentResponse = this.songsResponse()
-					if (this.groupedSongs().length > 0
-						&& _.xorBy(currentResponse!.data, response.data, r => r.chartId).length === 0
-						&& currentResponse!.found === response.found) {
+					if (this.groupedSongs().length > 0 && hasSameResults(this.songsResponse(), response)) {
 						return
 					} else {
 						this.groupedSongs.set([])
@@ -243,4 +237,13 @@ export class SearchService {
 			this.search(this.searchValue() || '*', false).subscribe()
 		}
 	}
+}
+
+/**
+ * @returns true if `next` has the same charts in the same order, and the same `found` count, as `current`.
+ * Changing only the sort returns the same charts in a new order, so the order counts.
+ */
+function hasSameResults(current: Partial<SearchResult>, next: Pick<SearchResult, 'data' | 'found'>) {
+	return current.found === next.found
+		&& _.isEqual(current.data?.map(chart => chart.chartId), next.data.map(chart => chart.chartId))
 }
