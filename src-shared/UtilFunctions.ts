@@ -285,14 +285,17 @@ export function appearsToBeChartFolder(extensions: string[]) {
 	return containsNotes || containsAudio
 }
 
-/** The `album_track` the chart data has for a chart whose song.ini sets none (Clone Hero's own default for an unset track). */
-const unsetAlbumTrack = 16000
+/**
+ * The `album_track` values that mean the chart has no track number: Clone Hero's own default for an unset track, and 0,
+ * which no album has (Geo, inbox request 1682, Q1 A).
+ */
+const noAlbumTrack = new Set([16000, 0])
 
 /**
  * @returns the chart's track number on its album as it appears in a chart folder name: no padding, and empty when the chart has none.
  */
 export function albumTrackText(albumTrack: number | null | undefined) {
-	return albumTrack === null || albumTrack === undefined || albumTrack === unsetAlbumTrack ? '' : albumTrack.toString()
+	return albumTrack === null || albumTrack === undefined || noAlbumTrack.has(albumTrack) ? '' : albumTrack.toString()
 }
 
 export function resolveChartFolderName(
