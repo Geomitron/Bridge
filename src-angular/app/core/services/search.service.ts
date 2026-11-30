@@ -52,7 +52,7 @@ export class SearchService {
 	})
 
 	constructor(private http: HttpClient) {
-		this.http.get<{ "name": string; "sha1": string }[]>('https://clonehero.gitlab.io/sources/icons.json').subscribe(result => {
+		this.http.get<{ "name": string; "sha1": string }[]>('https://sources.clonehero.net/icons.json').subscribe(result => {
 			this.availableIcons.set(result.map(r => r.name))
 		})
 
