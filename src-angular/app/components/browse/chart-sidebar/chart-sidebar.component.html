@@ -35,10 +35,12 @@
 				</div>
 				<div class="whitespace-nowrap">
 					<span class="font-bold">Length:</span>
-					{{ effectiveLength() }} (+{{ extraLengthSeconds() }}s)
+					{{ effectiveLength() }}@if (extraLengthSeconds() !== null) {
+						(+{{ extraLengthSeconds() }}s)
+					}
 					<div
 						class="tooltip tooltip-bottom cursor-help [text-wrap:balance]"
-						data-tip="The time between the first and last note. The second value is the extra time at the start and end of the song without notes.">
+						data-tip="The first value is the time from the first note to the last note. The second value is the time without notes: from the start of the audio to the first note, plus from the last note to the end of the audio.">
 						<i class="bi bi-info-circle text-xs"></i>
 					</div>
 				</div>

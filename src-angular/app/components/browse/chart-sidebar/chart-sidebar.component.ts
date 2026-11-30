@@ -91,12 +91,11 @@ export class ChartSidebarComponent implements OnInit {
 		return chart ? msToRoughTime(chart.notesData.effectiveLength) : ''
 	})
 
+	/** The time without notes, or `null` when the chart's song.ini has no song length to measure it against. */
 	extraLengthSeconds = computed(() => {
 		const chart = this.selectedChart()
-		if (!chart) return 0
-		return chart.song_length ?
-			_.round((chart.song_length - chart.notesData.effectiveLength) / 1000, 1)
-			: _.round(chart.notesData.effectiveLength / 1000, 1)
+		if (!chart?.song_length) return null
+		return _.round((chart.song_length - chart.notesData.effectiveLength) / 1000, 1)
 	})
 
 	hasIssuesComputed = computed(() => {
