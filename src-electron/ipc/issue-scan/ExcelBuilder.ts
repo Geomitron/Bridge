@@ -86,7 +86,7 @@ export async function getIssuesXLSX(
 		{ text: 'Issue Name', width: 160 / 7 },
 		{
 			text: 'Issue Description (a more detailed description of issue types can be '
-				+ 'found at https://drive.google.com/open?id=1UK7GsP4ZHJkOg8uREFRMY72svySaDlf0QRTGlk-ruYQ)',
+				+ 'found at https://docs.enchor.us/share/e7g7a5j1ot/p/chart-issues-r2NAZ5ovcq)',
 			width: 650 / 7,
 		},
 		{ text: 'Fix Mandatory?', width: 120 / 7 },
