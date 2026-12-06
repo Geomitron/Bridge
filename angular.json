@@ -107,6 +107,13 @@
             }
           },
           "defaultConfiguration": "development"
+        },
+        "test": {
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "tsConfig": "src-angular/tsconfig.spec.json",
+            "include": ["src-angular/**/*.spec.ts"]
+          }
         }
       }
     }

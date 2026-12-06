@@ -1,14 +1,54 @@
-import { HttpClient } from '@angular/common/http'
+import { HttpClient, HttpErrorResponse } from '@angular/common/http'
 import { Injectable, signal, computed } from '@angular/core'
 
 import _ from 'lodash'
-import { catchError, mergeMap, tap, throwError, timer } from 'rxjs'
+import { catchError, filter, MonoTypeOperatorFunction, retry, tap, throwError, timer } from 'rxjs'
 import { Difficulty, Instrument } from 'scan-chart'
 import { environment } from 'src-angular/environments/environment'
 import { AdvancedSearch, ChartData, SearchResult } from 'src-shared/interfaces/search.interface'
 import { DrumTypeName } from 'src-shared/UtilFunctions'
 
 const resultsPerPage = 25
+
+/** How many times a failed search is resent, when its failure is likely to pass. */
+const maxSearchRetries = 4
+/** The wait before a failed search is first resent. Each later resend waits twice as long. */
+const firstSearchRetryDelayMs = 1000
+/** A search the API asks to hold off for longer than this fails instead of waiting. */
+const maxSearchRetryDelayMs = 30000
+
+/**
+ * Resends a failed search only when its failure is likely to pass: the API answered 503 because it is shedding load,
+ * or no response arrived (status 0, such as a dropped connection). Each resend waits at least as long as the API's
+ * backoff headers ask, and twice as long as the one before. Every other failure fails at once: a 4xx, a 500, or a
+ * 504 (the search ran too long, and would again). A search that a newer search replaced is not resent.
+ */
+function retryTransientSearchFailures<T>(isSuperseded: () => boolean): MonoTypeOperatorFunction<T> {
+	return retry({
+		count: maxSearchRetries,
+		delay: (err: unknown, retryCount: number) => {
+			if (!(err instanceof HttpErrorResponse) || (err.status !== 0 && err.status !== 503)) {
+				return throwError(() => err)
+			}
+			const delayMs = Math.max(getRequestedBackoffMs(err), firstSearchRetryDelayMs * 2 ** (retryCount - 1))
+			if (delayMs > maxSearchRetryDelayMs) {
+				return throwError(() => err)
+			}
+			// A search replaced during the wait ends without a result or an error: the newer search owns the loading state.
+			return timer(delayMs).pipe(filter(() => !isSuperseded()))
+		},
+	})
+}
+
+/** @returns the wait the API asked for in its `X-Search-Backoff-Ms` (milliseconds) or `Retry-After` (seconds) header, or 0. */
+function getRequestedBackoffMs(err: HttpErrorResponse) {
+	const backoffMs = Number(err.headers.get('X-Search-Backoff-Ms'))
+	if (Number.isFinite(backoffMs) && backoffMs > 0) {
+		return backoffMs
+	}
+	const retryAfterSeconds = Number(err.headers.get('Retry-After'))
+	return Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 0
+}
 
 /** One invalid field of a search the API rejected. `message` is meant to be shown to the user as the API sent it. */
 export interface AdvancedSearchError {
@@ -72,6 +112,9 @@ export class SearchService {
 		return response?.page && songs.length === response.page * resultsPerPage
 	})
 
+	/** Counts the searches started, so that a failed search can tell a newer one replaced it. */
+	private latestSearchId = 0
+
 	constructor(private http: HttpClient) {
 		this.http.get<{ "name": string; "sha1": string }[]>('https://sources.clonehero.net/icons.json').subscribe(result => {
 			this.availableIcons.set(result.map(r => r.name))
@@ -134,7 +177,7 @@ export class SearchService {
 			this.currentPage.set(1)
 		}
 
-		let retries = 10
+		const searchId = ++this.latestSearchId
 		return this.http.post<SearchResult>(`${environment.apiUrl}/search`, {
 			search,
 			per_page: resultsPerPage,
@@ -146,14 +189,11 @@ export class SearchService {
 			sort: this.sortColumn() !== null ? { type: this.sortColumn(), direction: this.sortDirection() } : null,
 			source: 'bridge',
 		}).pipe(
-			catchError((err, caught) => {
-				if (err.status === 400 || retries-- <= 0) {
-					this.searchLoading.set(false)
-					console.log(err)
-					return throwError(() => err)
-				} else {
-					return timer(2000).pipe(mergeMap(() => caught))
-				}
+			retryTransientSearchFailures(() => searchId !== this.latestSearchId),
+			catchError(err => {
+				this.searchLoading.set(false)
+				console.log(err)
+				return throwError(() => err)
 			}),
 			tap(response => {
 				this.searchLoading.set(false)
@@ -196,23 +236,20 @@ export class SearchService {
 			this.currentPage.set(1)
 		}
 
-		let retries = 10
+		const searchId = ++this.latestSearchId
 		return this.http.post<{ data: SearchResult['data']; found: number }>(`${environment.apiUrl}/search/advanced`, {
 			per_page: resultsPerPage,
 			page: this.currentPage(),
 			...search,
 		}).pipe(
-			catchError((err, caught) => {
-				if (err.status === 400 || retries-- <= 0) {
-					this.searchLoading.set(false)
-					console.log(err)
-					if (err.status === 400) {
-						this.showRejectedAdvancedSearch(err.error)
-					}
-					return throwError(() => err)
-				} else {
-					return timer(2000).pipe(mergeMap(() => caught))
+			retryTransientSearchFailures(() => searchId !== this.latestSearchId),
+			catchError(err => {
+				this.searchLoading.set(false)
+				console.log(err)
+				if (err.status === 400) {
+					this.showRejectedAdvancedSearch(err.error)
 				}
+				return throwError(() => err)
 			}),
 			tap(response => {
 				this.searchLoading.set(false)

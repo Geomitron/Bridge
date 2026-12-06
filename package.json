@@ -23,6 +23,7 @@
     "build:mac": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build --mac",
     "build:linux": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build --linux",
     "release": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build",
+    "test": "ng test --watch=false",
     "postinstall": "electron-rebuild"
   },
   "dependencies": {
@@ -81,6 +82,7 @@
     "eslint-plugin-jsdoc": "^62.5.1",
     "eslint-plugin-prefer-arrow": "1.2.3",
     "eslint-plugin-prettier": "^5.5.5",
+    "jsdom": "^27.4.0",
     "nodemon": "^3.1.11",
     "postcss": "^8.5.6",
     "prettier": "^3.8.1",
@@ -89,7 +91,8 @@
     "tailwind-scrollbar": "^4.0.2",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.54.0"
+    "typescript-eslint": "^8.54.0",
+    "vitest": "^4.1.12"
   },
   "overrides": {
     "tar@<7": "^7.5.24",
