@@ -8,6 +8,11 @@ import { environment } from 'src-angular/environments/environment'
 import { AdvancedSearch, ChartData, SearchResult } from 'src-shared/interfaces/search.interface'
 import { DrumTypeName } from 'src-shared/UtilFunctions'
 
+/*
+ * Bridge searches through version 1 of the Chorus Encore API, `POST /v1/search` and `POST /v1/search/advanced`. The
+ * comments below cite the sections of its reference: https://docs.enchor.us/share/t5o47xcvg9/p/chorus-encore-api-mw9yIWymT0
+ */
+
 const resultsPerPage = 25
 
 /** How many times a failed search is resent, when its failure is likely to pass. */
@@ -21,7 +26,8 @@ const maxSearchRetryDelayMs = 30000
  * Resends a failed search only when its failure is likely to pass: the API answered 503 because it is shedding load,
  * or no response arrived (status 0, such as a dropped connection). Each resend waits at least as long as the API's
  * backoff headers ask, and twice as long as the one before. Every other failure fails at once: a 4xx, a 500, or a
- * 504 (the search ran too long, and would again). A search that a newer search replaced is not resent.
+ * 504 (the search ran too long, and would again). A search that a newer search replaced is not resent. The API
+ * reference's "Limits" section describes these answers.
  */
 function retryTransientSearchFailures<T>(isSuperseded: () => boolean): MonoTypeOperatorFunction<T> {
 	return retry({
@@ -63,7 +69,10 @@ function isAdvancedSearchError(value: unknown): value is AdvancedSearchError {
 		&& (value as AdvancedSearchError).path.every(part => typeof part === 'string' || typeof part === 'number')
 }
 
-/** @returns the invalid fields in the API's 400 response body `{ message: { message, path }[] }`, or none if `body` has another shape. */
+/**
+ * @returns the invalid fields in the API's 400 response body `{ message: { message, path }[] }` (the API reference's
+ * "Limits" section), or none if `body` has another shape.
+ */
 function parseAdvancedSearchErrors(body: unknown): AdvancedSearchError[] {
 	const messages = _.isPlainObject(body) ? (body as { message?: unknown }).message : undefined
 	return Array.isArray(messages) ? messages.filter(isAdvancedSearchError) : []
@@ -159,7 +168,7 @@ export class SearchService {
 	}
 
 	/**
-	 * General search, uses the `/search?q=` endpoint.
+	 * General search, `POST /v1/search` (the API reference's "General search" section).
 	 *
 	 * If fetching the next page, set `nextPage=true` to incremement the page count in the search.
 	 *
@@ -178,7 +187,7 @@ export class SearchService {
 		}
 
 		const searchId = ++this.latestSearchId
-		return this.http.post<SearchResult>(`${environment.apiUrl}/search`, {
+		return this.http.post<SearchResult>(`${environment.apiUrl}/v1/search`, {
 			search,
 			per_page: resultsPerPage,
 			page: this.currentPage(),
@@ -223,6 +232,7 @@ export class SearchService {
 		)
 	}
 
+	/** Advanced search, `POST /v1/search/advanced` (the API reference's "Advanced search" section). */
 	public advancedSearch(search: AdvancedSearch, nextPage = false) {
 		this.searchLoading.set(true)
 		this.isDefaultSearch.set(false)
@@ -237,7 +247,7 @@ export class SearchService {
 		}
 
 		const searchId = ++this.latestSearchId
-		return this.http.post<{ data: SearchResult['data']; found: number }>(`${environment.apiUrl}/search/advanced`, {
+		return this.http.post<{ data: SearchResult['data']; found: number }>(`${environment.apiUrl}/v1/search/advanced`, {
 			per_page: resultsPerPage,
 			page: this.currentPage(),
 			...search,

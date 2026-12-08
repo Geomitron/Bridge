@@ -85,7 +85,7 @@ export const AdvancedSearchSchema = z.object({
 	hasIssues: z.boolean().nullable().default(null),
 	hasVideoBackground: z.boolean().nullable().default(null),
 	modchart: z.boolean().nullable().default(null),
-	chartIdAfter: z.number().positive().optional(),
+	chartIdAtOrAfter: z.number().positive().optional(),
 })
 export type AdvancedSearch = z.infer<typeof AdvancedSearchSchema>
 

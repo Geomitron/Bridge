@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SearchService } from './search.service'
 
-const searchUrl = `${environment.apiUrl}/search`
-const advancedSearchUrl = `${environment.apiUrl}/search/advanced`
+const searchUrl = `${environment.apiUrl}/v1/search`
+const advancedSearchUrl = `${environment.apiUrl}/v1/search/advanced`
 const noResults: SearchResult = { found: 0, out_of: 0, page: 1, search_time_ms: 0, data: [] }
 const nuMetal = { genre: { value: 'Nu Metal', exact: false, exclude: false } } as AdvancedSearch
 

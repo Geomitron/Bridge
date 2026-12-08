@@ -917,7 +917,7 @@ export class LibraryComponent implements OnInit, OnDestroy, AfterViewInit {
 			const searchQuery = `${chart.artist} ${chart.name}`.trim()
 
 			// Use advanced search for more precise matching
-			const response = await fetch(`${environment.apiUrl}/search`, {
+			const response = await fetch(`${environment.apiUrl}/v1/search`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
