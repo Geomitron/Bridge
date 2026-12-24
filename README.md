@@ -5,36 +5,36 @@
 <img align="center" src="./src-angular/assets/images/example.png"/>
 <hr>
 
-**Bridge** is a desktop application that allows you to search for and download charts that can be played in  games like Clone Hero, YARG, etc...
+Use **Bridge** to find and download charts for rhythm games such as Clone Hero and YARG.
 
-This is the desktop version of [Chorus Encore](https://www.enchor.us/).
+Bridge is the desktop version of [Chorus Encore](https://www.enchor.us/).
 
 ## Setup
 
-Head over to the [Releases](https://github.com/Geomitron/Bridge/releases) page to download the install wizard. (Windows 10/11, Mac, and Linux versions are available)
+Download the installation wizard for Windows 10/11, Mac, or Linux from [Releases](https://github.com/Geomitron/Bridge/releases).
 
 ## Features
 
-- ✅ Find all charts that can be found on Chorus Encore.
-- ✅ Download any chart directly into your chart library as a chart folder or `.sng` file.
-- ✅ Multi-select songs to add to the download queue.
+- ✅ Search every chart on Chorus Encore.
+- ✅ Download any chart directly to your library as a chart folder or `.sng` file.
+- ✅ Select multiple songs to queue them for download together.
 - ✅ Cancel and retry downloads.
-- ✅ In-app update checking and downloading.
-- ✅ A variety of themes.
-- ✅ Advanced song search.
-- ✅ Chart issue scanner (for people making charts).
+- ✅ Check for updates and download them in Bridge.
+- ✅ Choose a theme.
+- ✅ Use advanced search to find songs.
+- ✅ Scan charts you’re making for issues.
 
 ### What's new in v3.4.0
 
-- Add new "Quality Reviewed" filter for drum charts
+- Filter drum charts by "Quality Reviewed".
 
 ### Development
 
-Built using Node.js, Angular, and Electron.
+Bridge uses Node.js, Angular, and Electron.
 
-Learn how to install Node.js [here](https://nodejs.dev/en/download/)
+[Install Node.js](https://nodejs.dev/en/download/) and clone the repository.
 
-After installing Node.js and cloning the repository, install dependencies and run development with:
+Run this command to install the dependencies and start Bridge in development mode.
 
 ```
 $ npm install && npm start
@@ -42,6 +42,6 @@ $ npm install && npm start
 
 ### Socials
 
-To discuss the project and make suggestions, please join the [Discord](https://discord.gg/cqaUXGm)
+Join the [Discord](https://discord.gg/cqaUXGm) to discuss Bridge or suggest changes.
 
-To help me pay for the server costs, please check out the [Patreon](https://www.patreon.com/ChorusEncore701)
+You can help me cover server costs on [Patreon](https://www.patreon.com/ChorusEncore701).
