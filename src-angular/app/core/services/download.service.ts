@@ -59,7 +59,8 @@ export class DownloadService {
 					return [...downloads, download]
 				} else {
 					const newDownloads = [...downloads]
-					newDownloads[downloadIndex] = { ...newDownloads[downloadIndex], ...download }
+					// Replaces everything else, so that nothing remains from an earlier failure
+					newDownloads[downloadIndex] = { ...download, stale: newDownloads[downloadIndex].stale }
 					return newDownloads
 				}
 			})
@@ -119,6 +120,7 @@ export class DownloadService {
 					header: 'Waiting to retry...',
 					body: '',
 					isPath: false,
+					failure: undefined,
 					percent: 0,
 				}
 				window.electron.emit.download({ action: 'retry', md5 })

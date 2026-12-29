@@ -29,6 +29,7 @@ export interface Download {
 export interface DownloadProgress {
 	md5: string
 	chart: ChartFolderFields
+	/** Empty if type === 'error', because `failure` decides what the user is told */
 	header: string
 	body: string
 	percent: number | null

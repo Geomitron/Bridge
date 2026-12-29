@@ -98,7 +98,7 @@ vi.mock('../../main.js', () => ({ emitIpcEvent: (_event: string, update: Downloa
 const chart = { name: 'Song', artist: 'Artist', album: 'Album', genre: 'Rock', year: '2020', charter: 'Charter', albumTrack: '1' }
 const otherChart = { ...chart, name: 'Other' }
 const alreadyExists = (path: string) =>
-	({ failure: 'occupied', header: 'This chart already exists in your library folder', body: path, isPath: true })
+	({ failure: 'occupied', header: '', body: path, isPath: true })
 
 const notes = '[Song]\n{\n}\n'
 const audio = 'audio'.repeat(1000)
@@ -377,7 +377,7 @@ describe.each<FormatCase>([
 		const expectNextDownloadAndRetry = async (failure: DownloadProgress['failure'], expectedRequests: string[]) => {
 			expect(await updateOf('b', 'done', 'error')).toMatchObject({ type: 'done' })
 			expect(updates.filter(update => update.type !== 'good')).toMatchObject([
-				{ md5: 'a', type: 'error', failure },
+				{ md5: 'a', type: 'error', failure, header: '', body: '', isPath: false },
 				{ md5: 'b', type: 'done' },
 			])
 			expect(readdirSync(library)).toEqual([otherChartName])
@@ -597,7 +597,7 @@ it.each([
 	}
 	queue.add('a', false, chart)
 
-	expect(await update('error', 'done')).toMatchObject({ failure })
+	expect(await update('error', 'done')).toMatchObject({ failure, header: '', body: '', isPath: false })
 	expect(readdirSync(library)).toEqual(filesAfterFailure)
 
 	files.beforePlacing = null
@@ -616,7 +616,7 @@ it('keeps a chart folder that the library cannot safely take, and puts it in ano
 	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
 	files.hasExclusiveRename = false
 	queue.add('a', false, chart)
-	expect(await update('error', 'done')).toMatchObject({ failure: 'unsupported', header: 'Failed to move chart to library folder' })
+	expect(await update('error', 'done')).toMatchObject({ failure: 'unsupported' })
 
 	retry('a')
 	expect(await update('error', 'done')).toMatchObject({ type: 'error' })
@@ -646,7 +646,7 @@ describe('A .sng file that a drive without an exclusive rename cannot hard link 
 		files.linkErrorCode = code
 		queue.add('a', false, chart)
 
-		expect(await update('error', 'done')).toMatchObject({ failure, body: expect.stringContaining(code) })
+		expect(await update('error', 'done')).toMatchObject({ failure })
 		expect(readdirSync(library)).toEqual([])
 		expect(temporaryFiles()).toHaveLength(1)
 

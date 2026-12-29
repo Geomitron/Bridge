@@ -5,6 +5,7 @@ import { DownloadProgress } from 'src-shared/interfaces/download.interface'
 import { resolveChartFolderName } from 'src-shared/UtilFunctions'
 
 import { DownloadService } from '../../../../core/services/download.service'
+import { getDownloadErrorMessage } from './download-error-messages.js'
 
 @Component({
 	selector: 'app-downloads-modal',
@@ -17,6 +18,8 @@ export class DownloadsModalComponent {
 
 	downloadService = inject(DownloadService)
 	settingsService = inject(SettingsService)
+
+	getErrorMessage = getDownloadErrorMessage
 
 	showFile(filepath: string) {
 		window.electron.emit.showFile(filepath)

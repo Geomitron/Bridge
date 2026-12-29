@@ -35,18 +35,22 @@
 							<p class="text-lg">
 								@if (download.type === 'done') {
 									<a class="link link-hover" (click)="showFile(download.body)">{{ download.header }}</a>
+								} @else if (download.type === 'error') {
+									{{ getErrorMessage(download).header }}
 								} @else {
 									{{ download.header }}
 								}
 							</p>
-							@if (download.type !== 'done') {
-								@if (download.isPath) {
+							@if (download.type === 'error') {
+								@if (download.failure === 'occupied') {
 									<p>
 										<a (click)="showFile(download.body)" class="link">{{ download.body }}</a>
 									</p>
 								} @else {
-									<p>{{ download.body }}</p>
+									<p>{{ getErrorMessage(download).body }}</p>
 								}
+							} @else if (download.type !== 'done') {
+								<p>{{ download.body }}</p>
 							}
 						</div>
 						@if (download.type === 'error') {

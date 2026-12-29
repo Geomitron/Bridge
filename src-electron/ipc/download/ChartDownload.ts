@@ -11,7 +11,6 @@ import { dirname, join } from 'path'
 import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
 import { ReadableStream } from 'stream/web'
-import { inspect } from 'util'
 
 import { tempPath } from '../../../src-shared/Paths.js'
 import { ChartFolderFields, DownloadFailure } from '../../../src-shared/interfaces/download.interface.js'
@@ -24,11 +23,13 @@ import { placeWithoutReplacing } from './placeWithoutReplacing.js'
 export interface DownloadMessage {
 	header: string
 	body: string
-	isPath?: boolean
 }
 
-export interface DownloadError extends DownloadMessage {
-	failure: DownloadFailure
+export class DownloadError extends Error {
+	/** `destinationPath` is what is occupied, if that is the failure. */
+	constructor(public readonly failure: DownloadFailure, cause?: unknown, public readonly destinationPath?: string) {
+		super(`Download failed: ${failure}`, { cause })
+	}
 }
 
 /** Stops the download attempt because of `err`. Only the first call has an effect; it causes the errors that follow. */
@@ -117,11 +118,7 @@ export class ChartDownload {
 		} catch (err) {
 			this.showProgress.cancel()
 			if (this._canceled) { return }
-			if (err.header && (err.body || err.body === '')) {
-				this.eventEmitter.emit('error', err)
-			} else {
-				this.eventEmitter.emit('error', unknownError('unknown', err))
-			}
+			this.eventEmitter.emit('error', err instanceof DownloadError ? err : new DownloadError('unknown', err))
 		} finally {
 			if (this._canceled) {
 				this.cancel() // Files that were in use or being created when it was canceled may still be in the temp folder
@@ -161,7 +158,7 @@ export class ChartDownload {
 			await access(libraryPath, constants.W_OK)
 			if (this._canceled) { return }
 		} catch (err) {
-			throw { failure: 'libraryAccess', header: 'Failed to access library folder', body: inspect(err) }
+			throw new DownloadError('libraryAccess', err)
 		}
 
 		this.isSng = settings.isSng
@@ -182,7 +179,7 @@ export class ChartDownload {
 		this.fileWrites = []
 		this.tempPath = join(tempPath, randomUUID()) + (this.isSng ? '.sng' : '')
 		if (!this.isSng) {
-			await ensureDir(this.tempPath).catch(err => { throw unknownError('write', err) })
+			await ensureDir(this.tempPath).catch(err => { throw new DownloadError('write', err) })
 			if (this._canceled) { return }
 		}
 
@@ -193,7 +190,7 @@ export class ChartDownload {
 			signal.addEventListener('abort', () => reject(signal.reason), { once: true })
 		})
 		try {
-			await Promise.race([stopped, this.receiveChart(signal, (failure, err) => abortController.abort(unknownError(failure, err)))])
+			await Promise.race([stopped, this.receiveChart(signal, (failure, err) => abortController.abort(new DownloadError(failure, err)))])
 			signal.throwIfAborted()
 		} catch (err) {
 			abortController.abort(err)
@@ -282,7 +279,7 @@ export class ChartDownload {
 		} catch (err) {
 			await throwIfOccupied(this.destinationPath)
 			const failure = err.code === 'ENOTSUP' ? 'unsupported' : ['EPERM', 'EACCES', 'EBUSY'].includes(err.code) ? 'access' : 'placement'
-			throw { failure, header: 'Failed to move chart to library folder', body: inspect(err) }
+			throw new DownloadError(failure, err)
 		}
 	}
 
@@ -291,7 +288,7 @@ export class ChartDownload {
 		try {
 			await remove(this.tempPath)
 		} catch (err) {
-			throw { failure: 'cleanup', header: 'Failed to delete temporary folder', body: inspect(err) }
+			throw new DownloadError('cleanup', err)
 		}
 	}
 }
@@ -303,11 +300,7 @@ function getLibraryPath(settings: Settings) {
 	const defaultFolder = settings.libraryFolders?.find(f => f.isDefault) ?? settings.libraryFolders?.[0]
 	const libraryPath = defaultFolder?.path ?? settings.libraryPath
 	if (!libraryPath) {
-		throw {
-			failure: 'noLibrary',
-			header: 'Library folder not specified',
-			body: 'Please go to the settings to set your library folder.',
-		}
+		throw new DownloadError('noLibrary')
 	}
 	return libraryPath
 }
@@ -315,12 +308,8 @@ function getLibraryPath(settings: Settings) {
 async function throwIfOccupied(destinationPath: string) {
 	const isOccupied = await lstat(destinationPath).then(() => true).catch(() => false)
 	if (isOccupied) {
-		throw { failure: 'occupied', header: 'This chart already exists in your library folder', body: destinationPath, isPath: true }
+		throw new DownloadError('occupied', undefined, destinationPath)
 	}
-}
-
-function unknownError(failure: DownloadFailure, err: unknown): DownloadError {
-	return { failure, header: 'Unknown Error', body: inspect(err) }
 }
 
 /**
@@ -347,11 +336,7 @@ function getDownloadStream(md5: string, downloadNovideoVersion: boolean, signal:
 			response.on('error', err => fail('disconnect', err))
 
 			if (response.statusCode !== 200 || !response.headers['content-length']) {
-				reject({
-					failure: 'badResponse',
-					header: 'Failed to download the chart file',
-					body: `Response code ${response.statusCode}: ${response.statusMessage}`,
-				})
+				reject(new DownloadError('badResponse', `Response code ${response.statusCode}: ${response.statusMessage}`))
 				return
 			}
 

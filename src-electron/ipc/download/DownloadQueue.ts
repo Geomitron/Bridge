@@ -39,11 +39,11 @@ export class DownloadQueue {
 				emitIpcEvent('downloadQueueUpdate', {
 					md5,
 					chart,
-					header: err.header,
-					body: err.body,
+					header: '',
+					body: err.destinationPath ?? '',
 					percent: null,
 					type: 'error',
-					isPath: err.isPath ?? false,
+					isPath: err.destinationPath !== undefined,
 					failure: err.failure,
 				})
 
