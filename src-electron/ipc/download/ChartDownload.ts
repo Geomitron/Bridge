@@ -18,6 +18,7 @@ import { ChartFolderFields, DownloadFailure } from '../../../src-shared/interfac
 import { Settings } from '../../../src-shared/Settings.js'
 import { resolveChartFolderName } from '../../../src-shared/UtilFunctions.js'
 import { getSettings } from '../SettingsHandler.ipc.js'
+import { isSafeFileName } from './isSafeFileName.js'
 import { placeWithoutReplacing } from './placeWithoutReplacing.js'
 
 export interface DownloadMessage {
@@ -236,15 +237,16 @@ export class ChartDownload {
 			response.on('data', onActivity)
 
 			await new Promise<void>(resolve => {
+				sngStream.on('header', ({ fileMeta }) => {
+					const unsafeFile = fileMeta.find(file => !isSafeFileName(file.filename))
+					if (unsafeFile) {
+						fail('invalidChart', new Error(`Unsafe file name in the .sng file: ${JSON.stringify(unsafeFile.filename)}`))
+					}
+				})
 				sngStream.on('file', (fileName, fileStream, nextFile) => {
 					if (signal.aborted) { return }
 					const nodeFileStream = Readable.fromWeb(fileStream as ReadableStream<Uint8Array>, { highWaterMark: 2e+9 })
-					try {
-						this.writeTempFile(nodeFileStream, join(this.tempPath, fileName), signal, fail)
-					} catch (err) {
-						fail('invalidChart', err) // The name can't be in a path; an error from the disk is never thrown here
-						return
-					}
+					this.writeTempFile(nodeFileStream, join(this.tempPath, fileName), signal, fail)
 					nodeFileStream.on('data', data => showDownloadProgress(`Downloading "${fileName}"`, data))
 					// Doesn't wait for the disk, because a paused connection would look like an inactive one
 					nodeFileStream.on('end', nextFile ?? resolve)
@@ -258,8 +260,12 @@ export class ChartDownload {
 	}
 
 	private writeTempFile(source: Readable, path: string, signal: AbortSignal, fail: Fail) {
-		const writer = createWriteStream(path, { highWaterMark: 2e+9 })
-		writer.on('error', err => fail('write', err)) // Before the pipeline closes the connection, which would look like a lost one
+		const writer = createWriteStream(path, { flags: 'wx', highWaterMark: 2e+9 }) // Never replaces a file
+		// Before the pipeline closes the connection, which would look like a lost one
+		writer.on('error', (err: NodeJS.ErrnoException) => {
+			// The folder is new, so a file there is from the same chart, and has the same name as far as the drive can tell
+			fail(err.code === 'EEXIST' ? 'invalidChart' : 'write', err)
+		})
 		this.fileWrites.push(pipeline(source, writer, { signal }).catch(err => fail('write', err)))
 	}
 

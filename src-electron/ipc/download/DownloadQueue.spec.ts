@@ -541,18 +541,33 @@ it('fails if the files of a chart folder cannot be extracted', async () => {
 })
 
 it.each([
-	{ position: 'before other files', names: ['nul\0name', 'song.opus'] },
-	{ position: 'as the last file', names: ['song.opus', 'nul\0name'] },
-])('fails a chart folder with a file name that no drive accepts $position, starts the next download, and can retry it', async ({ names }) => {
+	{ problem: 'a name with a null character before other files', names: ['nul\0name', 'song.opus'], isUnsafe: true },
+	{ problem: 'a name with a null character as the last file', names: ['song.opus', 'nul\0name'], isUnsafe: true },
+	{ problem: 'a name that leads to a parent folder', names: ['song.opus', '../notes.chart'], isUnsafe: true },
+	{ problem: 'a name that leads to a parent folder on Windows', names: ['song.opus', '..\\notes.chart'], isUnsafe: true },
+	{ problem: 'a name in another folder', names: ['song.opus', 'folder/notes.chart'], isUnsafe: true },
+	{ problem: 'two files with the same name', names: ['song.opus', 'song.opus'], isUnsafe: false },
+	{ problem: 'a second song.ini', names: ['song.ini', 'song.opus'], isUnsafe: false },
+	...process.platform === 'win32' ? [
+		{ problem: 'two names that differ only by case', names: ['Song.opus', 'song.opus'], isUnsafe: false },
+	] : [],
+])('fails a chart folder with $problem, starts the next download, and can retry it', async ({ names, isUnsafe }) => {
 	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
+	const writtenPaths: string[] = []
+	files.beforeWriting = async path => { writtenPaths.push(path) }
 	respond = response => {
 		respond = sendChart
-		sendChart(response, createSng({ name: 'Song' }, Object.fromEntries(names.map(name => [name, audio]))))
+		sendChart(response, createSng({ name: 'Song' }, names.map(name => [name, audio])))
 	}
 	queue.add('a', false, chart)
 	queue.add('b', false, otherChart)
+	app.onUpdate = update => {
+		updates.push(update)
+		if (update.type === 'error') { files.beforeWriting = null }
+	}
 
 	expect(await updateOf('b', 'done', 'error')).toMatchObject({ type: 'done' })
+	if (isUnsafe) { expect(writtenPaths).toEqual([]) }
 	expect(updates.filter(update => update.type !== 'good')).toMatchObject([
 		{ md5: 'a', type: 'error', failure: 'invalidChart' },
 		{ md5: 'b', type: 'done' },
@@ -712,7 +727,8 @@ function readFiles(folder: string) {
 	}))
 }
 
-function createSng(metadata: Record<string, string>, files: Record<string, string>) {
+/** `files` can be a list of names and contents, to repeat a name. */
+function createSng(metadata: Record<string, string>, files: Record<string, string> | [name: string, contents: string][]) {
 	const int32 = (value: number) => { const buffer = Buffer.alloc(4); buffer.writeInt32LE(value); return buffer }
 	const uint64 = (value: number) => { const buffer = Buffer.alloc(8); buffer.writeBigUInt64LE(BigInt(value)); return buffer }
 	const text = (value: string) => Buffer.concat([int32(Buffer.byteLength(value)), Buffer.from(value)])
@@ -721,7 +737,7 @@ function createSng(metadata: Record<string, string>, files: Record<string, strin
 	const metadataEntries = Object.entries(metadata)
 	const metadataSection = section(metadataEntries.length, Buffer.concat(metadataEntries.flat().map(text)))
 
-	const fileEntries = Object.entries(files)
+	const fileEntries = Array.isArray(files) ? files : Object.entries(files)
 	const fileIndexLength = fileEntries.reduce((length, [name]) => length + 1 + Buffer.byteLength(name) + 16, 0)
 	let contentsIndex = 6 + 4 + 16 + metadataSection.length + 16 + fileIndexLength + 8
 	const fileIndex = fileEntries.map(([name, contents]) => {
