@@ -557,7 +557,7 @@ it.each([
 	files.beforeWriting = async path => { writtenPaths.push(path) }
 	respond = response => {
 		respond = sendChart
-		sendChart(response, createSng({ name: 'Song' }, names.map(name => [name, audio])))
+		sendChart(response, createSng({ name: 'Song' }, names.map((name): [string, string] => [name, audio])))
 	}
 	queue.add('a', false, chart)
 	queue.add('b', false, otherChart)
