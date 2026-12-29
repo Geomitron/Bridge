@@ -35,8 +35,30 @@ export interface DownloadProgress {
 	type: ProgressType
 	/** If `body` contains a filepath that can be clicked */
 	isPath: boolean
+	/** Why the download failed. Should be defined if type === 'error' */
+	failure?: DownloadFailure
 	/** If the download should not appear in the total download progress */
 	stale?: boolean
 }
 
 export type ProgressType = 'good' | 'error' | 'done' | 'cancel'
+
+/** Why a download failed, which also decides what a retry does. */
+export type DownloadFailure =
+	// Nothing was downloaded, or it was incomplete and is deleted; a retry downloads the chart from the beginning
+	| 'libraryAccess' // Bridge can't write to the library folder
+	| 'noConnection' // The connection failed before the server responded
+	| 'badResponse' // The server responded without the chart
+	| 'timeout' // No data arrived for 30 seconds, before or after the server responded
+	| 'disconnect' // The connection was lost after the server responded
+	| 'write' // A temporary file couldn't be written, such as when the disk is full
+	| 'invalidChart' // The chart's files couldn't be extracted from the .sng file
+	// The download is complete and is kept; a retry only repeats the step that failed
+	| 'unsupported' // The library's drive can't guarantee that nothing is replaced
+	| 'access' // The chart couldn't be moved to the library because of permissions, or because a file is in use
+	| 'placement' // The chart couldn't be moved to the library for another reason
+	| 'cleanup' // The chart is in the library, but its temporary files couldn't be deleted
+	// These can happen before or after the download is complete; a retry continues accordingly
+	| 'noLibrary' // No library folder is set
+	| 'occupied' // Something is already at the destination
+	| 'unknown'

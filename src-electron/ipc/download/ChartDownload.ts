@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import EventEmitter from 'events'
-import { createWriteStream, WriteStream } from 'fs'
+import { createWriteStream } from 'fs'
 import { ensureDir, remove } from 'fs-extra'
 import { access, constants, lstat } from 'fs/promises'
 import { IncomingMessage } from 'http'
@@ -9,11 +9,12 @@ import _ from 'lodash'
 import { SngStream } from 'parse-sng'
 import { dirname, join } from 'path'
 import { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
 import { ReadableStream } from 'stream/web'
 import { inspect } from 'util'
 
 import { tempPath } from '../../../src-shared/Paths.js'
-import { ChartFolderFields } from '../../../src-shared/interfaces/download.interface.js'
+import { ChartFolderFields, DownloadFailure } from '../../../src-shared/interfaces/download.interface.js'
 import { Settings } from '../../../src-shared/Settings.js'
 import { resolveChartFolderName } from '../../../src-shared/UtilFunctions.js'
 import { getSettings } from '../SettingsHandler.ipc.js'
@@ -25,9 +26,16 @@ export interface DownloadMessage {
 	isPath?: boolean
 }
 
+export interface DownloadError extends DownloadMessage {
+	failure: DownloadFailure
+}
+
+/** Stops the download attempt because of `err`. Only the first call has an effect; it causes the errors that follow. */
+type Fail = (failure: DownloadFailure, err: unknown) => void
+
 interface ChartDownloadEvents {
 	'progress': (message: DownloadMessage, percent: number | null) => void
-	'error': (err: DownloadMessage) => void
+	'error': (err: DownloadError) => void
 	'end': (destinationPath: string) => void
 }
 
@@ -43,7 +51,7 @@ export declare interface ChartDownload {
 	/**
 	 * Registers `listener` to be called if the download process threw an exception. If this is called, the "end" event won't happen.
 	 */
-	on(event: 'error', listener: (err: DownloadMessage) => void): void
+	on(event: 'error', listener: (err: DownloadError) => void): void
 
 	/**
 	 * Registers `listener` to be called when the chart has been fully downloaded. If this is called, the "error" event won't happen.
@@ -61,7 +69,8 @@ export class ChartDownload {
 	private stepCompletedCount = 0
 	private tempPath: string
 	private abortController: AbortController | null = null
-	private fileWriters: WriteStream[] = []
+	/** Each resolves when a temporary file is closed, whether or not it was written successfully. */
+	private fileWrites: Promise<void>[] = []
 
 	private chartFolderPath: string
 	private destinationPath: string
@@ -110,7 +119,7 @@ export class ChartDownload {
 			if (err.header && (err.body || err.body === '')) {
 				this.eventEmitter.emit('error', err)
 			} else {
-				this.eventEmitter.emit('error', { header: 'Unknown Error', body: inspect(err) })
+				this.eventEmitter.emit('error', unknownError('unknown', err))
 			}
 		} finally {
 			if (this._canceled) {
@@ -125,27 +134,18 @@ export class ChartDownload {
 	cancel() {
 		this.showProgress.cancel()
 		this._canceled = true
-		this.abortController?.abort()
-		this.closeFiles()
-			.then(async () => { if (this.tempPath) { await remove(this.tempPath) } }) // Delete temp folder
-			.catch(() => { /** Do nothing */ })
+		this.abortController?.abort(new Error('Canceled'))
+		this.deleteTempFiles()
 	}
 
 	/**
-	 * Stops writing the downloaded files, even if they are incomplete. Resolves when they are all closed.
+	 * Deletes the temporary files if possible, after they are all closed.
 	 */
-	private async closeFiles() {
-		await Promise.all(this.fileWriters.filter(writer => !writer.closed).map(writer => new Promise<void>(resolve => {
-			writer.on('error', () => { /** Interrupted writes are intentional */ })
-			writer.on('close', resolve)
-			writer.destroy()
-		})))
-	}
-
-	private createFileWriter(path: string) {
-		const writer = createWriteStream(path, { highWaterMark: 2e+9 })
-		this.fileWriters.push(writer)
-		return writer
+	private async deleteTempFiles() {
+		await Promise.all(this.fileWrites)
+		if (this.tempPath) {
+			await remove(this.tempPath).catch(() => { /** Do nothing */ })
+		}
 	}
 
 	private async checkFilesystem() {
@@ -160,7 +160,7 @@ export class ChartDownload {
 			await access(libraryPath, constants.W_OK)
 			if (this._canceled) { return }
 		} catch (err) {
-			throw { header: 'Failed to access library folder', body: inspect(err) }
+			throw { failure: 'libraryAccess', header: 'Failed to access library folder', body: inspect(err) }
 		}
 
 		this.isSng = settings.isSng
@@ -168,9 +168,6 @@ export class ChartDownload {
 		this.chartFolderPath = resolveChartFolderName(settings.chartFolderName, this.chart) + (this.isSng ? '.sng' : '')
 		this.showProgress('Checking for any duplicate charts...')
 		await throwIfOccupied(join(libraryPath, this.chartFolderPath))
-		if (this._canceled) { return }
-
-		this.tempPath = join(tempPath, randomUUID()) + (this.isSng ? '.sng' : '')
 	}
 
 	private async downloadChart() {
@@ -178,69 +175,87 @@ export class ChartDownload {
 		await throwIfOccupied(join(getLibraryPath(await getSettings()), this.chartFolderPath))
 		if (this._canceled) { return }
 
-		const downloadNovideoVersion = this.hasVideoBackground && !this.downloadVideos
-		const { response, abortController } = await getDownloadStream(this.md5, downloadNovideoVersion)
-		this.abortController = abortController
-		if (this._canceled) {
-			abortController.abort()
-			return
+		await this.deleteTempFiles() // In case they couldn't be deleted when the last attempt failed
+		if (this._canceled) { return }
+
+		this.fileWrites = []
+		this.tempPath = join(tempPath, randomUUID()) + (this.isSng ? '.sng' : '')
+		if (!this.isSng) {
+			await ensureDir(this.tempPath).catch(err => { throw unknownError('write', err) })
+			if (this._canceled) { return }
 		}
-		const throwWhenCanceled = (reject: (err: Error) => void) =>
-			abortController.signal.addEventListener('abort', () => reject(new Error('Canceled')), { once: true })
+
+		const abortController = new AbortController()
+		this.abortController = abortController
+		const { signal } = abortController
+		const stopped = new Promise<never>((_resolve, reject) => {
+			signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+		})
+		try {
+			await Promise.race([stopped, this.receiveChart(signal, (failure, err) => abortController.abort(unknownError(failure, err)))])
+			signal.throwIfAborted()
+		} catch (err) {
+			abortController.abort(err)
+			await this.deleteTempFiles()
+			throw err
+		} finally {
+			abortController.abort() // Closes the connection if it is still open
+		}
+	}
+
+	/**
+	 * Downloads the chart to `tempPath`. Resolves when every file is closed, but may never resolve if `signal` is aborted.
+	 */
+	private async receiveChart(signal: AbortSignal, fail: Fail) {
+		// Node's own connection timeout can take twice as long if the server never answers the TLS handshake
+		const inactivityTimer = setTimeout(() => fail('timeout', Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' })), 30000)
+		signal.addEventListener('abort', () => clearTimeout(inactivityTimer), { once: true })
+		const onActivity = () => { inactivityTimer.refresh() }
+
+		const downloadNovideoVersion = this.hasVideoBackground && !this.downloadVideos
+		const response = await getDownloadStream(this.md5, downloadNovideoVersion, signal, fail, onActivity)
+		response.on('end', () => clearTimeout(inactivityTimer)) // Only the disk can be slow after this
 		const fileSize = BigInt(response.headers['content-length']!)
 
-		if (this.isSng) {
-			response.pipe(this.createFileWriter(this.tempPath))
+		let downloadedByteCount = BigInt(0)
+		const showDownloadProgress = (description: string, data: Uint8Array) => {
+			downloadedByteCount += BigInt(data.length)
+			const downloadPercent = _.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
+			this.showProgress(`${description}... (${downloadPercent}%)`, downloadPercent)
+		}
 
-			await new Promise<void>((resolve, reject) => {
-				throwWhenCanceled(reject)
-				let downloadedByteCount = BigInt(0)
-				response.on('end', resolve)
-				response.on('error', err => this.closeFiles().then(() => reject(err)))
-				response.on('data', data => {
-					downloadedByteCount += BigInt(data.length)
-					const downloadPercent = _.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
-					this.showProgress(`Downloading... (${downloadPercent}%)`, downloadPercent)
-				})
+		if (this.isSng) {
+			response.on('data', data => {
+				onActivity()
+				showDownloadProgress('Downloading', data)
 			})
+			this.writeTempFile(response, this.tempPath, signal, fail)
 		} else {
 			// eslint-disable-next-line @typescript-eslint/no-explicit-any
 			const sngStream = new SngStream(Readable.toWeb(response) as any, { generateSongIni: true })
-			let downloadedByteCount = BigInt(0)
+			response.on('data', onActivity)
 
-			await ensureDir(this.tempPath)
-			if (this._canceled) { return }
-
-			await new Promise<void>((resolve, reject) => {
-				throwWhenCanceled(reject)
-				sngStream.on('file', async (fileName, fileStream, nextFile) => {
-					if (this._canceled) { return }
+			await new Promise<void>(resolve => {
+				sngStream.on('file', (fileName, fileStream, nextFile) => {
+					if (signal.aborted) { return }
 					const nodeFileStream = Readable.fromWeb(fileStream as ReadableStream<Uint8Array>, { highWaterMark: 2e+9 })
-					nodeFileStream.pipe(this.createFileWriter(join(this.tempPath, fileName)))
-
-					await new Promise<void>((resolve, reject) => {
-						nodeFileStream.on('end', resolve)
-						nodeFileStream.on('error', err => reject(err))
-						nodeFileStream.on('data', data => {
-							downloadedByteCount += BigInt(data.length)
-							const downloadPercent =
-								_.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
-							this.showProgress(`Downloading "${fileName}"... (${downloadPercent}%)`, downloadPercent)
-						})
-					})
-
-					if (nextFile) {
-						nextFile()
-					} else {
-						resolve()
-					}
+					nodeFileStream.on('data', data => showDownloadProgress(`Downloading "${fileName}"`, data))
+					// Doesn't wait for the disk, because a paused connection would look like an inactive one
+					nodeFileStream.on('end', nextFile ?? resolve)
+					this.writeTempFile(nodeFileStream, join(this.tempPath, fileName), signal, fail)
 				})
-
-				sngStream.on('error', err => this.closeFiles().then(() => reject(err)))
-
+				sngStream.on('error', err => fail('invalidChart', err))
 				sngStream.start()
 			})
 		}
+
+		await Promise.all(this.fileWrites)
+	}
+
+	private writeTempFile(source: Readable, path: string, signal: AbortSignal, fail: Fail) {
+		const writer = createWriteStream(path, { highWaterMark: 2e+9 })
+		writer.on('error', err => fail('write', err)) // Before the pipeline closes the connection, which would look like a lost one
+		this.fileWrites.push(pipeline(source, writer, { signal }).catch(err => fail('write', err)))
 	}
 
 	private async transferChart() {
@@ -250,14 +265,13 @@ export class ChartDownload {
 		this.destinationPath = join(getLibraryPath(settings), this.chartFolderPath)
 
 		this.showProgress('Moving chart to library folder...', 100)
-		await new Promise<void>(resolve => setTimeout(resolve, 200)) // Delay for OS file processing
-		if (this._canceled) { return }
 		try {
 			await ensureDir(dirname(this.destinationPath))
 			await placeWithoutReplacing(this.tempPath, this.destinationPath, () => this._canceled)
 		} catch (err) {
 			await throwIfOccupied(this.destinationPath)
-			throw { header: 'Failed to move chart to library folder', body: inspect(err) }
+			const failure = err.code === 'ENOTSUP' ? 'unsupported' : ['EPERM', 'EACCES', 'EBUSY'].includes(err.code) ? 'access' : 'placement'
+			throw { failure, header: 'Failed to move chart to library folder', body: inspect(err) }
 		}
 	}
 
@@ -266,7 +280,7 @@ export class ChartDownload {
 		try {
 			await remove(this.tempPath)
 		} catch (err) {
-			throw { header: 'Failed to delete temporary folder', body: inspect(err) }
+			throw { failure: 'cleanup', header: 'Failed to delete temporary folder', body: inspect(err) }
 		}
 	}
 }
@@ -278,7 +292,11 @@ function getLibraryPath(settings: Settings) {
 	const defaultFolder = settings.libraryFolders?.find(f => f.isDefault) ?? settings.libraryFolders?.[0]
 	const libraryPath = defaultFolder?.path ?? settings.libraryPath
 	if (!libraryPath) {
-		throw { header: 'Library folder not specified', body: 'Please go to the settings to set your library folder.' }
+		throw {
+			failure: 'noLibrary',
+			header: 'Library folder not specified',
+			body: 'Please go to the settings to set your library folder.',
+		}
 	}
 	return libraryPath
 }
@@ -286,34 +304,47 @@ function getLibraryPath(settings: Settings) {
 async function throwIfOccupied(destinationPath: string) {
 	const isOccupied = await lstat(destinationPath).then(() => true).catch(() => false)
 	if (isOccupied) {
-		throw { header: 'This chart already exists in your library folder', body: destinationPath, isPath: true }
+		throw { failure: 'occupied', header: 'This chart already exists in your library folder', body: destinationPath, isPath: true }
 	}
 }
 
-function getDownloadStream(md5: string, downloadNovideoVersion: boolean): Promise<{ response: IncomingMessage; abortController: AbortController }> {
-	const abortController = new AbortController()
-	return new Promise((resolve, reject) => {
+function unknownError(failure: DownloadFailure, err: unknown): DownloadError {
+	return { failure, header: 'Unknown Error', body: inspect(err) }
+}
+
+/**
+ * Resolves with a response that contains the chart. Otherwise, this rejects, or calls `fail` and never settles.
+ */
+function getDownloadStream(md5: string, downloadNovideoVersion: boolean, signal: AbortSignal, fail: Fail, onActivity: () => void) {
+	return new Promise<IncomingMessage>((resolve, reject) => {
 		const request = https.get(`https://files.enchor.us/${md5 + (downloadNovideoVersion ? '_novideo' : '')}.sng`, {
-			agent: new https.Agent({ timeout: 30000 }),
+			agent: false, // Uses a new connection
 			headers: {
 				'mode': 'cors',
 				// eslint-disable-next-line @typescript-eslint/naming-convention
 				'referrer-policy': 'no-referrer',
 			},
-			timeout: 30000,
-			signal: abortController.signal,
+			signal,
 		})
 
+		let hasResponded = false
+		request.on('socket', socket => socket.on('lookup', onActivity).on('connect', onActivity).on('secureConnect', onActivity))
+		request.on('error', err => fail(hasResponded ? 'disconnect' : 'noConnection', err))
 		request.on('response', response => {
+			hasResponded = true
+			onActivity()
+			response.on('error', err => fail('disconnect', err))
+
 			if (response.statusCode !== 200 || !response.headers['content-length']) {
 				reject({
+					failure: 'badResponse',
 					header: 'Failed to download the chart file',
 					body: `Response code ${response.statusCode}: ${response.statusMessage}`,
 				})
 				return
 			}
 
-			resolve({ response, abortController })
+			resolve(response)
 		})
 	})
 }

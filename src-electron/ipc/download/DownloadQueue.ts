@@ -44,6 +44,7 @@ export class DownloadQueue {
 					percent: null,
 					type: 'error',
 					isPath: err.isPath ?? false,
+					failure: err.failure,
 				})
 
 				this.downloadQueue = this.downloadQueue.filter(cd => cd !== chartDownload)

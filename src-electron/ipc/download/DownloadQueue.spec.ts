@@ -16,9 +16,38 @@ const app = vi.hoisted(() => ({ userData: '', onUpdate: null as ((update: Downlo
 vi.mock('electron', () => ({ app: { getPath: () => app.userData } }))
 let library: string
 
-// Lets a test act in the instant before the chart is placed, hold back the deletion of temporary files, and make the library's file system
-// act as if it couldn't guarantee that a rename replaces nothing
-const files = vi.hoisted(() => ({ beforePlacing: null as (() => void) | null, deletion: Promise.resolve(), hasExclusiveRename: true }))
+// Lets a test act in the instant before the chart is placed, delay or fail the writing, closing, and deletion of temporary files, and make
+// the library act as if it were on another drive, or on one that can't guarantee that a rename replaces nothing
+const files = vi.hoisted(() => ({
+	beforePlacing: null as (() => void) | null,
+	beforeWriting: null as ((path: string) => Promise<void>) | null,
+	beforeClosing: null as ((path: string) => Promise<void>) | null,
+	deletion: Promise.resolve(),
+	isOtherDrive: false,
+	hasExclusiveRename: true,
+}))
+vi.mock('fs', async importOriginal => {
+	const fs = await importOriginal<typeof import('fs')>()
+	const createWriteStream = (path: string, options: object) => fs.createWriteStream(path, {
+		...options,
+		fs: {
+			open: fs.open,
+			write: async (fd: number, data: Buffer, offset: number, length: number, position: number, callback: (err: Error | null) => void) => {
+				try {
+					await files.beforeWriting?.(path)
+				} catch (err) {
+					return callback(err)
+				}
+				fs.write(fd, data, offset, length, position, callback)
+			},
+			close: async (fd: number, callback: (err?: Error | null) => void) => {
+				const error = await files.beforeClosing?.(path).catch((err: Error) => err)
+				fs.close(fd, err => callback(error ?? err))
+			},
+		},
+	})
+	return { ...fs, createWriteStream }
+})
 vi.mock('fs-extra', async importOriginal => {
 	const fsExtra = await importOriginal<typeof import('fs-extra')>()
 	return {
@@ -36,15 +65,20 @@ vi.mock('fs-extra', async importOriginal => {
 vi.mock('koffi', async importOriginal => {
 	const { default: koffi } = await importOriginal<{ default: typeof import('koffi') }>()
 	const { errno } = (await import('os')).constants
+	let windowsError: number | null = null
 	const load = (path: string) => {
 		const library = koffi.load(path)
 		return {
 			func: (definition: string) => {
 				const call = library.func(definition)
 				return (...args: unknown[]) => {
-					if (files.hasExclusiveRename) { return call(...args) }
-					if (process.platform === 'win32') { return definition.includes('GetLastError') ? 50 : 0 }
-					koffi.errno(process.platform === 'linux' ? errno.EINVAL : errno.ENOTSUP)
+					const isFromOtherDrive = files.isOtherDrive && args.some(arg => typeof arg === 'string' && arg.includes(app.userData))
+					if (definition.includes('GetLastError')) { return windowsError ?? call() }
+					windowsError = null
+					if (files.hasExclusiveRename && !isFromOtherDrive) { return call(...args) }
+					windowsError = isFromOtherDrive ? 17 : 50
+					if (process.platform === 'win32') { return 0 }
+					koffi.errno(isFromOtherDrive ? errno.EXDEV : process.platform === 'linux' ? errno.EINVAL : errno.ENOTSUP)
 					return -1
 				}
 			},
@@ -57,15 +91,21 @@ vi.mock('../../main.js', () => ({ emitIpcEvent: (_event: string, update: Downloa
 
 const chart = { name: 'Song', artist: 'Artist', album: 'Album', genre: 'Rock', year: '2020', charter: 'Charter', albumTrack: '1' }
 const otherChart = { ...chart, name: 'Other' }
-const alreadyExists = 'This chart already exists in your library folder'
+const alreadyExists = (path: string) =>
+	({ failure: 'occupied', header: 'This chart already exists in your library folder', body: path, isPath: true })
 
 const notes = '[Song]\n{\n}\n'
 const audio = 'audio'.repeat(1000)
 const chartSng = createSng({ name: 'Song' }, { 'notes.chart': notes, 'song.opus': audio })
+// None of this may remain when a download that failed is retried
+const outdatedSng = createSng({ name: 'Outdated' }, { 'notes.chart': notes + notes, 'outdated.txt': 'outdated', 'song.opus': audio + audio })
 
 let server: http.Server
+let serverPort: number
+let port: number
 let respond: (response: http.ServerResponse) => void
-let requestCount: number
+let requests: string[]
+let timeSpeed: number // How many times faster the 30 seconds of the connection's timeout pass
 
 let updates: DownloadProgress[]
 let queue: DownloadQueue
@@ -75,11 +115,17 @@ const uncaughtErrors: unknown[] = []
 const onUncaughtError = (err: unknown) => { uncaughtErrors.push(err) }
 
 beforeAll(async () => {
-	server = http.createServer((_request, response) => { requestCount++; respond(response) })
+	server = http.createServer((request, response) => {
+		requests.push(request.url!.slice(1).replace('.sng', ''))
+		respond(response)
+	})
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-	const { port } = server.address() as AddressInfo
-	vi.spyOn(https, 'get').mockImplementation(((url: string, { signal }: https.RequestOptions) =>
-		http.get(`http://127.0.0.1:${port}${new URL(url).pathname}`, { signal })) as typeof https.get)
+	serverPort = (server.address() as AddressInfo).port
+	vi.spyOn(https, 'get').mockImplementation(((url: string, options: https.RequestOptions) =>
+		http.get(`http://127.0.0.1:${port}${new URL(url).pathname}`, options)) as typeof https.get)
+	const setTimeout = globalThis.setTimeout
+	vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay: number) =>
+		setTimeout(callback, delay === 30000 ? delay / timeSpeed : delay)) as typeof setTimeout)
 	process.on('uncaughtException', onUncaughtError)
 })
 
@@ -97,10 +143,15 @@ beforeEach(async () => {
 	library = mkdtempSync(join(tmpdir(), 'bridge-library-'))
 	updates = []
 	app.onUpdate = update => { updates.push(update) }
-	requestCount = 0
+	port = serverPort
+	requests = []
+	timeSpeed = 1
 	respond = sendChart
 	files.beforePlacing = null
+	files.beforeWriting = null
+	files.beforeClosing = null
 	files.deletion = Promise.resolve()
+	files.isOtherDrive = false
 	files.hasExclusiveRename = true
 	queue = new downloads.DownloadQueue()
 	uncaughtErrors.length = 0
@@ -119,6 +170,8 @@ interface FormatCase {
 	isSng: boolean
 	chartName: string
 	otherChartName: string
+	firstFile: string
+	lastFile: string
 	occupied: Record<string, string>
 	downloaded: Record<string, string>
 }
@@ -129,6 +182,8 @@ describe.each<FormatCase>([
 		isSng: false,
 		chartName: 'Artist - Song (Charter)',
 		otherChartName: 'Artist - Other (Charter)',
+		firstFile: 'song.ini',
+		lastFile: 'song.opus',
 		occupied: { 'Artist - Song (Charter)/notes.chart': 'my edits', 'Artist - Song (Charter)/my notes.txt': 'mine' },
 		downloaded: {
 			'Artist - Song (Charter)/notes.chart': notes,
@@ -141,10 +196,12 @@ describe.each<FormatCase>([
 		isSng: true,
 		chartName: 'Artist - Song (Charter).sng',
 		otherChartName: 'Artist - Other (Charter).sng',
+		firstFile: '.sng',
+		lastFile: '.sng',
 		occupied: { 'Artist - Song (Charter).sng': 'my edits' },
 		downloaded: { 'Artist - Song (Charter).sng': chartSng.toString('latin1') },
 	},
-])('Downloading a $format', ({ isSng, chartName, otherChartName, occupied, downloaded }) => {
+])('Downloading a $format', ({ isSng, chartName, otherChartName, firstFile, lastFile, occupied, downloaded }) => {
 	beforeEach(async () => {
 		await setSettings({ ...defaultSettings, isSng, libraryFolders: [{ path: library, isDefault: true }] })
 	})
@@ -160,7 +217,7 @@ describe.each<FormatCase>([
 	it('puts the chart in the library when a failed download is retried', async () => {
 		respond = sendNotFound
 		queue.add('a', false, chart)
-		await update('error')
+		expect(await update('error')).toMatchObject({ failure: 'badResponse' })
 
 		respond = sendChart
 		retry('a')
@@ -183,7 +240,7 @@ describe.each<FormatCase>([
 			}
 		}
 		queue.add('a', false, chart)
-		expect(await update('error', 'done')).toMatchObject({ type: 'error' })
+		expect(await update('error', 'done')).toMatchObject({ type: 'error', failure: 'disconnect' })
 		expect(readdirSync(library)).toEqual([])
 
 		respond = sendChart
@@ -203,9 +260,9 @@ describe.each<FormatCase>([
 		respond = sendChart
 		retry('a')
 
-		expect(await update('error', 'done')).toMatchObject({ header: alreadyExists, body: join(library, chartName), isPath: true })
+		expect(await update('error', 'done')).toMatchObject(alreadyExists(join(library, chartName)))
 		expect(readFiles(library)).toEqual(occupied)
-		expect(requestCount).toBe(1)
+		expect(requests).toEqual(['a'])
 	})
 
 	it('stops when the destination becomes occupied during the download, and can be retried once it is free', async () => {
@@ -215,7 +272,7 @@ describe.each<FormatCase>([
 		}
 		queue.add('a', false, chart)
 
-		expect(await update('error', 'done')).toMatchObject({ header: alreadyExists, body: join(library, chartName), isPath: true })
+		expect(await update('error', 'done')).toMatchObject(alreadyExists(join(library, chartName)))
 		expect(readFiles(library)).toEqual(occupied)
 
 		rmSync(join(library, chartName), { recursive: true })
@@ -275,21 +332,6 @@ describe.each<FormatCase>([
 		expect(temporaryFiles()).toEqual([])
 	})
 
-	it('adds nothing to the library when canceled while the chart is moved there', async () => {
-		app.onUpdate = update => {
-			updates.push(update)
-			if (update.md5 === 'a' && update.header === 'Moving chart to library folder...') {
-				queue.remove('a')
-				queue.add('b', false, otherChart)
-			}
-		}
-		queue.add('a', false, chart)
-
-		expect(await update('done')).toMatchObject({ md5: 'b' })
-		expect(readdirSync(library)).toEqual([otherChartName])
-		expect(updates.filter(update => update.md5 === 'a').at(-1)?.type).toBe('cancel')
-	})
-
 	it('adds nothing to the library when canceled just before the chart is placed, before its temporary files are deleted', async () => {
 		let deleteFiles = () => { /** Replaced below */ }
 		files.deletion = new Promise(resolve => { deleteFiles = resolve })
@@ -306,8 +348,216 @@ describe.each<FormatCase>([
 
 		expect(await update('done')).toMatchObject({ md5: 'b' })
 		expect(readdirSync(library)).toEqual([otherChartName])
+		expect(updates.filter(update => update.md5 === 'a').at(-1)?.type).toBe('cancel')
 		await vi.waitFor(() => expect(temporaryFiles()).toEqual([]))
 	})
+
+	it.each([
+		{ drive: 'the same drive', isOtherDrive: false },
+		{ drive: 'another drive', isOtherDrive: true },
+	])('waits for a disk slower than the connection timeout before putting the chart on $drive', async ({ isOtherDrive }) => {
+		timeSpeed = 100 // 300 ms
+		files.isOtherDrive = isOtherDrive
+		files.beforeWriting = path => new Promise(resolve => setTimeout(resolve, path.endsWith(lastFile) ? 900 : 0))
+		queue.add('a', false, chart)
+
+		expect(await update('done', 'error')).toMatchObject({ type: 'done' })
+		expect(readFiles(library)).toEqual(downloaded)
+		expect(temporaryFiles()).toEqual([])
+	})
+
+	describe('when a download fails, starts the next one once, and a retry downloads the whole chart again', () => {
+		const expectNextDownloadAndRetry = async (failure: DownloadProgress['failure'], expectedRequests: string[]) => {
+			expect(await updateOf('b', 'done', 'error')).toMatchObject({ type: 'done' })
+			expect(updates.filter(update => update.type !== 'good')).toMatchObject([
+				{ md5: 'a', type: 'error', failure },
+				{ md5: 'b', type: 'done' },
+			])
+			expect(readdirSync(library)).toEqual([otherChartName])
+			expect(temporaryFiles()).toEqual([])
+
+			rmSync(join(library, otherChartName), { recursive: true })
+			respond = sendChart
+			retry('a')
+
+			expect(await update('done', 'error')).toMatchObject({ type: 'done' })
+			expect(readFiles(library)).toEqual(downloaded)
+			expect(temporaryFiles()).toEqual([])
+			expect(requests).toEqual(expectedRequests)
+		}
+
+		/** Uses `respondToFirst` for the first request, and sends the chart for the others. */
+		const addDownloads = (respondToFirst: typeof respond) => {
+			respond = response => {
+				respond = sendChart
+				respondToFirst(response)
+			}
+			queue.add('a', false, chart)
+			queue.add('b', false, otherChart)
+		}
+
+		const failOnce = (name: string) => {
+			let hasFailed = false
+			return async (path: string) => {
+				if (hasFailed || !path.endsWith(name)) { return }
+				hasFailed = true
+				throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+			}
+		}
+
+		it('because the disk is full at its first file', async () => {
+			files.beforeWriting = failOnce(firstFile)
+			addDownloads(response => sendChart(response, outdatedSng))
+			await expectNextDownloadAndRetry('write', ['a', 'b', 'a'])
+		})
+
+		it('because the disk is full at its last file, while the rest is still being sent', async () => {
+			files.beforeWriting = failOnce(lastFile)
+			addDownloads(response => sendHalfOfChart(response, outdatedSng))
+			await expectNextDownloadAndRetry('write', ['a', 'b', 'a'])
+		})
+
+		it('because its last file fails to close after everything was written', async () => {
+			files.beforeClosing = failOnce(lastFile)
+			addDownloads(response => sendChart(response, outdatedSng))
+			await expectNextDownloadAndRetry('write', ['a', 'b', 'a'])
+		})
+
+		it('because the connection is refused', async () => {
+			const closedServer = http.createServer()
+			await new Promise<void>(resolve => closedServer.listen(0, '127.0.0.1', resolve))
+			port = (closedServer.address() as AddressInfo).port
+			await new Promise(resolve => closedServer.close(resolve))
+			app.onUpdate = update => {
+				updates.push(update)
+				if (update.type === 'error') { port = serverPort }
+			}
+			queue.add('a', false, chart)
+			queue.add('b', false, otherChart)
+			await expectNextDownloadAndRetry('noConnection', ['b', 'a'])
+		})
+
+		it('because the connection is closed before a response', async () => {
+			addDownloads(response => response.destroy())
+			await expectNextDownloadAndRetry('noConnection', ['a', 'b', 'a'])
+		})
+
+		it.each([
+			{ moment: 'before a response', send: () => { /** Sends nothing */ } },
+			{ moment: 'partway through', send: (response: http.ServerResponse) => { sendHalfOfChart(response, outdatedSng) } },
+		])('because no data arrives for 30 seconds $moment', async ({ send }) => {
+			timeSpeed = 100
+			let isConnectionClosed = false
+			const startTime = Date.now()
+			let failTime = 0
+			app.onUpdate = update => {
+				updates.push(update)
+				if (update.type === 'error') { failTime = Date.now() }
+			}
+			addDownloads(response => {
+				response.on('close', () => { isConnectionClosed = true })
+				send(response)
+			})
+			await expectNextDownloadAndRetry('timeout', ['a', 'b', 'a'])
+			expect(failTime - startTime).toBeGreaterThanOrEqual(290) // Timers can be slightly early
+			expect(isConnectionClosed).toBe(true)
+		})
+	})
+
+	it('finishes a slow download that takes longer than the connection timeout but keeps sending data', async () => {
+		timeSpeed = 60 // 500 ms
+		respond = async response => {
+			response.writeHead(200, { 'content-length': chartSng.length })
+			for (let i = 0; i < 20; i++) {
+				response.write(chartSng.subarray(Math.floor(i * chartSng.length / 20), Math.floor((i + 1) * chartSng.length / 20)))
+				await new Promise(resolve => setTimeout(resolve, 50))
+			}
+			response.end()
+		}
+		queue.add('a', false, chart)
+
+		expect(await update('done', 'error')).toMatchObject({ type: 'done' })
+		expect(readFiles(library)).toEqual(downloaded)
+	})
+
+	it('closes the connection of a download that is canceled before a response, and starts the next one once', async () => {
+		let isConnectionClosed = false
+		respond = response => {
+			respond = sendChart
+			response.on('close', () => { isConnectionClosed = true })
+			queue.remove('a')
+		}
+		queue.add('a', false, chart)
+		queue.add('b', false, otherChart)
+
+		await updateOf('b', 'done')
+		await vi.waitFor(() => expect(isConnectionClosed).toBe(true))
+		await vi.waitFor(() => expect(temporaryFiles()).toEqual([]))
+		expect(updates.filter(update => update.type !== 'good')).toMatchObject([{ md5: 'a', type: 'cancel' }, { md5: 'b', type: 'done' }])
+		expect(updates.filter(update => update.md5 === 'a').at(-1)?.type).toBe('cancel')
+		expect(readdirSync(library)).toEqual([otherChartName])
+		expect(requests).toEqual(['a', 'b'])
+	})
+
+	it('reports nothing when writing a file fails after the download was canceled', async () => {
+		let failWriting = () => { /** Replaced below */ }
+		files.beforeWriting = path => {
+			if (!path.endsWith(lastFile)) { return Promise.resolve() }
+			files.beforeWriting = null
+			queue.remove('a')
+			return new Promise((_resolve, reject) => { failWriting = () => reject(new Error('EIO: i/o error, write')) })
+		}
+		respond = response => {
+			respond = sendChart
+			sendHalfOfChart(response)
+		}
+		queue.add('a', false, chart)
+		queue.add('b', false, otherChart)
+
+		await updateOf('b', 'done')
+		failWriting()
+
+		await vi.waitFor(() => expect(temporaryFiles()).toEqual([]))
+		expect(updates.filter(update => update.type !== 'good')).toMatchObject([{ md5: 'a', type: 'cancel' }, { md5: 'b', type: 'done' }])
+		expect(readdirSync(library)).toEqual([otherChartName])
+	})
+})
+
+it('fails if the files of a chart folder cannot be extracted', async () => {
+	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
+	respond = response => sendChart(response, chartSng.subarray(0, chartSng.length / 2))
+	queue.add('a', false, chart)
+
+	expect(await update('error', 'done')).toMatchObject({ failure: 'invalidChart' })
+	expect(readdirSync(library)).toEqual([])
+	expect(temporaryFiles()).toEqual([])
+})
+
+it.each([
+	{ failure: 'access', code: 'EACCES', step: 'placing', filesAfterFailure: [] },
+	{ failure: 'placement', code: 'EIO', step: 'placing', filesAfterFailure: [] },
+	{ failure: 'cleanup', code: 'EBUSY', step: 'cleanup', filesAfterFailure: ['Artist - Song (Charter)'] },
+])('keeps the finished download for a retry after an $failure failure', async ({ failure, code, step, filesAfterFailure }) => {
+	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
+	const error = Object.assign(new Error(code), { code })
+	files.beforePlacing = () => {
+		if (step === 'placing') { throw error }
+		files.deletion = Promise.reject(error)
+		files.deletion.catch(() => { /** Bridge handles it when it deletes the files */ })
+	}
+	queue.add('a', false, chart)
+
+	expect(await update('error', 'done')).toMatchObject({ failure })
+	expect(readdirSync(library)).toEqual(filesAfterFailure)
+
+	files.beforePlacing = null
+	files.deletion = Promise.resolve()
+	retry('a')
+
+	expect(await update('error', 'done')).toMatchObject({ type: 'done' })
+	expect(readdirSync(library)).toEqual(['Artist - Song (Charter)'])
+	expect(temporaryFiles()).toEqual([])
+	expect(requests).toEqual(['a'])
 })
 
 it('keeps a chart folder that the library cannot safely take, and puts it in another library on a retry', async () => {
@@ -316,7 +566,7 @@ it('keeps a chart folder that the library cannot safely take, and puts it in ano
 	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
 	files.hasExclusiveRename = false
 	queue.add('a', false, chart)
-	expect(await update('error', 'done')).toMatchObject({ type: 'error', header: 'Failed to move chart to library folder' })
+	expect(await update('error', 'done')).toMatchObject({ failure: 'unsupported', header: 'Failed to move chart to library folder' })
 
 	retry('a')
 	expect(await update('error', 'done')).toMatchObject({ type: 'error' })
@@ -328,7 +578,7 @@ it('keeps a chart folder that the library cannot safely take, and puts it in ano
 
 	expect(await update('error', 'done')).toMatchObject({ type: 'done', body: join(otherLibrary, 'Artist - Song (Charter)') })
 	expect(readdirSync(join(otherLibrary, 'Artist - Song (Charter)')).sort()).toEqual(['notes.chart', 'song.ini', 'song.opus'])
-	expect(requestCount).toBe(1)
+	expect(requests).toEqual(['a'])
 })
 
 /** Retries the download, and forgets the updates from before the retry. */
@@ -339,27 +589,35 @@ function retry(md5: string) {
 
 /** Waits for an update of one of `types`. */
 function update(...types: DownloadProgress['type'][]) {
+	return waitForUpdate(update => types.includes(update.type))
+}
+
+function updateOf(md5: string, ...types: DownloadProgress['type'][]) {
+	return waitForUpdate(update => update.md5 === md5 && types.includes(update.type))
+}
+
+function waitForUpdate(isExpected: (update: DownloadProgress) => boolean) {
 	return vi.waitFor(() => {
-		const update = updates.find(update => types.includes(update.type))
+		const update = updates.find(isExpected)
 		if (!update) {
-			throw new Error(`No update of type ${types.join(' or ')} in ${JSON.stringify(updates.at(-1))}`)
+			throw new Error(`The expected update isn't among ${JSON.stringify(updates.map(({ md5, type, header }) => [md5, type, header]))}`)
 		}
 		return update
 	}, { timeout: 4000, interval: 5 })
 }
 
-function sendChart(response: http.ServerResponse) {
-	response.writeHead(200, { 'content-length': chartSng.length }).end(chartSng)
+function sendChart(response: http.ServerResponse, sng = chartSng) {
+	response.writeHead(200, { 'content-length': sng.length }).end(sng)
 }
 
 /** Sends half of the chart. The function it returns sends more in small chunks, but never the last byte. */
-function sendHalfOfChart(response: http.ServerResponse) {
-	const half = chartSng.length / 2
-	response.writeHead(200, { 'content-length': chartSng.length }).write(chartSng.subarray(0, half))
+function sendHalfOfChart(response: http.ServerResponse, sng = chartSng) {
+	const half = Math.floor(sng.length / 2)
+	response.writeHead(200, { 'content-length': sng.length }).write(sng.subarray(0, half))
 	let sentLength = half
 	return async () => {
-		while (sentLength < chartSng.length - 1 && !response.destroyed) {
-			const chunk = chartSng.subarray(sentLength, Math.min(sentLength + 200, chartSng.length - 1))
+		while (sentLength < sng.length - 1 && !response.destroyed) {
+			const chunk = sng.subarray(sentLength, Math.min(sentLength + 200, sng.length - 1))
 			sentLength += chunk.length
 			response.write(chunk)
 			await new Promise(resolve => setImmediate(resolve))
