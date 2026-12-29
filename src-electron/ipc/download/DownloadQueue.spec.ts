@@ -534,6 +534,34 @@ it('fails if the files of a chart folder cannot be extracted', async () => {
 })
 
 it.each([
+	{ position: 'before other files', names: ['nul\0name', 'song.opus'] },
+	{ position: 'as the last file', names: ['song.opus', 'nul\0name'] },
+])('fails a chart folder with a file name that no drive accepts $position, starts the next download, and can retry it', async ({ names }) => {
+	await setSettings({ ...defaultSettings, isSng: false, libraryFolders: [{ path: library, isDefault: true }] })
+	respond = response => {
+		respond = sendChart
+		sendChart(response, createSng({ name: 'Song' }, Object.fromEntries(names.map(name => [name, audio]))))
+	}
+	queue.add('a', false, chart)
+	queue.add('b', false, otherChart)
+
+	expect(await updateOf('b', 'done', 'error')).toMatchObject({ type: 'done' })
+	expect(updates.filter(update => update.type !== 'good')).toMatchObject([
+		{ md5: 'a', type: 'error', failure: 'invalidChart' },
+		{ md5: 'b', type: 'done' },
+	])
+	expect(readdirSync(library)).toEqual(['Artist - Other (Charter)'])
+	expect(temporaryFiles()).toEqual([])
+
+	retry('a')
+
+	expect(await update('done', 'error')).toMatchObject({ type: 'done' })
+	expect(readdirSync(join(library, 'Artist - Song (Charter)')).sort()).toEqual(['notes.chart', 'song.ini', 'song.opus'])
+	expect(temporaryFiles()).toEqual([])
+	expect(requests).toEqual(['a', 'b', 'a'])
+})
+
+it.each([
 	{ failure: 'access', code: 'EACCES', step: 'placing', filesAfterFailure: [] },
 	{ failure: 'placement', code: 'EIO', step: 'placing', filesAfterFailure: [] },
 	{ failure: 'cleanup', code: 'EBUSY', step: 'cleanup', filesAfterFailure: ['Artist - Song (Charter)'] },

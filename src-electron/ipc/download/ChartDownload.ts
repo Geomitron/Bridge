@@ -239,10 +239,15 @@ export class ChartDownload {
 				sngStream.on('file', (fileName, fileStream, nextFile) => {
 					if (signal.aborted) { return }
 					const nodeFileStream = Readable.fromWeb(fileStream as ReadableStream<Uint8Array>, { highWaterMark: 2e+9 })
+					try {
+						this.writeTempFile(nodeFileStream, join(this.tempPath, fileName), signal, fail)
+					} catch (err) {
+						fail('invalidChart', err) // The name can't be in a path; an error from the disk is never thrown here
+						return
+					}
 					nodeFileStream.on('data', data => showDownloadProgress(`Downloading "${fileName}"`, data))
 					// Doesn't wait for the disk, because a paused connection would look like an inactive one
 					nodeFileStream.on('end', nextFile ?? resolve)
-					this.writeTempFile(nodeFileStream, join(this.tempPath, fileName), signal, fail)
 				})
 				sngStream.on('error', err => fail('invalidChart', err))
 				sngStream.start()
