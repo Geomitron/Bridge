@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import EventEmitter from 'events'
-import { createWriteStream } from 'fs'
+import { createWriteStream, WriteStream } from 'fs'
 import { ensureDir, remove } from 'fs-extra'
 import { access, constants, lstat } from 'fs/promises'
 import { IncomingMessage } from 'http'
@@ -60,6 +60,8 @@ export class ChartDownload {
 
 	private stepCompletedCount = 0
 	private tempPath: string
+	private abortController: AbortController | null = null
+	private fileWriters: WriteStream[] = []
 
 	private chartFolderPath: string
 	private destinationPath: string
@@ -67,6 +69,7 @@ export class ChartDownload {
 	private downloadVideos: boolean
 
 	private showProgress = _.throttle((description: string, percent: number | null = null) => {
+		if (this._canceled) { return } // It would put the canceled download back in the list
 		this.eventEmitter.emit('progress', { header: description, body: '' }, percent)
 	}, 10, { leading: true, trailing: true })
 
@@ -103,14 +106,15 @@ export class ChartDownload {
 			this.eventEmitter.emit('end', this.destinationPath)
 		} catch (err) {
 			this.showProgress.cancel()
-			if (this._canceled) {
-				this.cancel() // Files that were in use when it was canceled may still be in the temp folder
-				return
-			}
+			if (this._canceled) { return }
 			if (err.header && (err.body || err.body === '')) {
 				this.eventEmitter.emit('error', err)
 			} else {
 				this.eventEmitter.emit('error', { header: 'Unknown Error', body: inspect(err) })
+			}
+		} finally {
+			if (this._canceled) {
+				this.cancel() // Files that were in use or being created when it was canceled may still be in the temp folder
 			}
 		}
 	}
@@ -121,9 +125,27 @@ export class ChartDownload {
 	cancel() {
 		this.showProgress.cancel()
 		this._canceled = true
-		if (this.tempPath) {
-			remove(this.tempPath).catch(() => { /** Do nothing */ }) // Delete temp folder
-		}
+		this.abortController?.abort()
+		this.closeFiles()
+			.then(async () => { if (this.tempPath) { await remove(this.tempPath) } }) // Delete temp folder
+			.catch(() => { /** Do nothing */ })
+	}
+
+	/**
+	 * Stops writing the downloaded files, even if they are incomplete. Resolves when they are all closed.
+	 */
+	private async closeFiles() {
+		await Promise.all(this.fileWriters.filter(writer => !writer.closed).map(writer => new Promise<void>(resolve => {
+			writer.on('error', () => { /** Interrupted writes are intentional */ })
+			writer.on('close', resolve)
+			writer.destroy()
+		})))
+	}
+
+	private createFileWriter(path: string) {
+		const writer = createWriteStream(path, { highWaterMark: 2e+9 })
+		this.fileWriters.push(writer)
+		return writer
 	}
 
 	private async checkFilesystem() {
@@ -158,12 +180,20 @@ export class ChartDownload {
 
 		const downloadNovideoVersion = this.hasVideoBackground && !this.downloadVideos
 		const { response, abortController } = await getDownloadStream(this.md5, downloadNovideoVersion)
+		this.abortController = abortController
+		if (this._canceled) {
+			abortController.abort()
+			return
+		}
+		const throwWhenCanceled = (reject: (err: Error) => void) =>
+			abortController.signal.addEventListener('abort', () => reject(new Error('Canceled')), { once: true })
 		const fileSize = BigInt(response.headers['content-length']!)
 
 		if (this.isSng) {
-			response.pipe(createWriteStream(this.tempPath, { highWaterMark: 2e+9 }))
+			response.pipe(this.createFileWriter(this.tempPath))
 
 			await new Promise<void>((resolve, reject) => {
+				throwWhenCanceled(reject)
 				let downloadedByteCount = BigInt(0)
 				response.on('end', resolve)
 				response.on('error', err => reject(err))
@@ -171,9 +201,6 @@ export class ChartDownload {
 					downloadedByteCount += BigInt(data.length)
 					const downloadPercent = _.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
 					this.showProgress(`Downloading... (${downloadPercent}%)`, downloadPercent)
-					if (this._canceled) {
-						abortController.abort()
-					}
 				})
 			})
 		} else {
@@ -182,24 +209,23 @@ export class ChartDownload {
 			let downloadedByteCount = BigInt(0)
 
 			await ensureDir(this.tempPath)
+			if (this._canceled) { return }
 
 			await new Promise<void>((resolve, reject) => {
+				throwWhenCanceled(reject)
 				sngStream.on('file', async (fileName, fileStream, nextFile) => {
+					if (this._canceled) { return }
 					const nodeFileStream = Readable.fromWeb(fileStream as ReadableStream<Uint8Array>, { highWaterMark: 2e+9 })
-					nodeFileStream.pipe(createWriteStream(join(this.tempPath, fileName), { highWaterMark: 2e+9 }))
+					nodeFileStream.pipe(this.createFileWriter(join(this.tempPath, fileName)))
 
 					await new Promise<void>((resolve, reject) => {
 						nodeFileStream.on('end', resolve)
 						nodeFileStream.on('error', err => reject(err))
 						nodeFileStream.on('data', data => {
-							if (this._canceled) {
-								abortController.abort()
-							} else {
-								downloadedByteCount += BigInt(data.length)
-								const downloadPercent =
-									_.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
-								this.showProgress(`Downloading "${fileName}"... (${downloadPercent}%)`, downloadPercent)
-							}
+							downloadedByteCount += BigInt(data.length)
+							const downloadPercent =
+								_.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
+							this.showProgress(`Downloading "${fileName}"... (${downloadPercent}%)`, downloadPercent)
 						})
 					})
 

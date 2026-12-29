@@ -9,15 +9,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { DownloadProgress } from '../../../src-shared/interfaces/download.interface.js'
 import { defaultSettings } from '../../../src-shared/Settings.js'
-import { setSettings } from '../SettingsHandler.ipc.js'
-import { DownloadQueue } from './DownloadQueue.js'
+import type { setSettings as SetSettings } from '../SettingsHandler.ipc.js'
+import type { DownloadQueue } from './DownloadQueue.js'
 
 const app = vi.hoisted(() => ({ userData: '', onUpdate: null as ((update: DownloadProgress) => void) | null }))
-vi.mock('electron', async () => {
-	const [fs, os, path] = await Promise.all([import('fs'), import('os'), import('path')])
-	app.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-user-data-'))
-	return { app: { getPath: () => app.userData } }
-})
+vi.mock('electron', () => ({ app: { getPath: () => app.userData } }))
 let library: string
 
 // Lets a test act in the instant before the chart is placed, hold back the deletion of temporary files, and make the library's file system
@@ -73,20 +69,31 @@ let requestCount: number
 
 let updates: DownloadProgress[]
 let queue: DownloadQueue
+let setSettings: typeof SetSettings
+
+const uncaughtErrors: unknown[] = []
+const onUncaughtError = (err: unknown) => { uncaughtErrors.push(err) }
 
 beforeAll(async () => {
 	server = http.createServer((_request, response) => { requestCount++; respond(response) })
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
 	const { port } = server.address() as AddressInfo
-	vi.spyOn(https, 'get').mockImplementation(((url: string) => http.get(`http://127.0.0.1:${port}${new URL(url).pathname}`)) as typeof https.get)
+	vi.spyOn(https, 'get').mockImplementation(((url: string, { signal }: https.RequestOptions) =>
+		http.get(`http://127.0.0.1:${port}${new URL(url).pathname}`, { signal })) as typeof https.get)
+	process.on('uncaughtException', onUncaughtError)
 })
 
 afterAll(() => {
+	process.off('uncaughtException', onUncaughtError)
 	server.close()
-	rmSync(app.userData, { recursive: true, force: true })
 })
 
-beforeEach(() => {
+beforeEach(async () => {
+	// Each test gets its own data folder, which the modules read when they load
+	app.userData = mkdtempSync(join(tmpdir(), 'bridge-user-data-'))
+	vi.resetModules()
+	setSettings = (await import('../SettingsHandler.ipc.js')).setSettings
+	const downloads = await import('./DownloadQueue.js')
 	library = mkdtempSync(join(tmpdir(), 'bridge-library-'))
 	updates = []
 	app.onUpdate = update => { updates.push(update) }
@@ -95,11 +102,16 @@ beforeEach(() => {
 	files.beforePlacing = null
 	files.deletion = Promise.resolve()
 	files.hasExclusiveRename = true
-	queue = new DownloadQueue()
+	queue = new downloads.DownloadQueue()
+	uncaughtErrors.length = 0
 })
 
 afterEach(() => {
+	for (const md5 of ['a', 'b']) { queue.remove(md5) } // So that a failed test's download doesn't continue into the next test
+	server.closeAllConnections()
 	rmSync(library, { recursive: true, force: true })
+	rmSync(app.userData, { recursive: true, force: true })
+	expect(uncaughtErrors).toEqual([])
 })
 
 interface FormatCase {
@@ -203,6 +215,41 @@ describe.each<FormatCase>([
 		expect(readFiles(library)).toEqual(occupied)
 	})
 
+	it.each([
+		{ moment: 'as it starts', cancelAt: 1, isStalled: false },
+		{ moment: 'partway through', cancelAt: 2, isStalled: false },
+		{ moment: 'while no data arrives', cancelAt: 1, isStalled: true },
+	])('stops a download that is canceled $moment, and can download the chart again', async ({ cancelAt, isStalled }) => {
+		let sendMore = () => { /** Replaced below */ }
+		let isConnectionClosed = false
+		respond = response => {
+			response.on('close', () => { isConnectionClosed = true })
+			sendMore = sendHalfOfChart(response)
+		}
+		let downloadingCount = 0
+		app.onUpdate = update => {
+			updates.push(update)
+			if (update.header.startsWith('Downloading') && !isConnectionClosed) {
+				downloadingCount++
+				if (downloadingCount === cancelAt) { queue.remove('a') }
+				if (!isStalled) { sendMore() }
+			}
+		}
+		queue.add('a', false, chart)
+
+		await vi.waitFor(() => expect(isConnectionClosed).toBe(true))
+		await vi.waitFor(() => expect(temporaryFiles()).toEqual([]))
+		expect(updates.at(-1)).toMatchObject({ md5: 'a', type: 'cancel' })
+		expect(readdirSync(library)).toEqual([])
+
+		respond = sendChart
+		queue.add('a', false, chart)
+
+		expect(await update('done', 'error')).toMatchObject({ type: 'done' })
+		expect(readFiles(library)).toEqual(downloaded)
+		expect(temporaryFiles()).toEqual([])
+	})
+
 	it('adds nothing to the library when canceled while the chart is moved there', async () => {
 		app.onUpdate = update => {
 			updates.push(update)
@@ -278,6 +325,21 @@ function update(...types: DownloadProgress['type'][]) {
 
 function sendChart(response: http.ServerResponse) {
 	response.writeHead(200, { 'content-length': chartSng.length }).end(chartSng)
+}
+
+/** Sends half of the chart. The function it returns sends more in small chunks, but never the last byte. */
+function sendHalfOfChart(response: http.ServerResponse) {
+	const half = chartSng.length / 2
+	response.writeHead(200, { 'content-length': chartSng.length }).write(chartSng.subarray(0, half))
+	let sentLength = half
+	return async () => {
+		while (sentLength < chartSng.length - 1 && !response.destroyed) {
+			const chunk = chartSng.subarray(sentLength, Math.min(sentLength + 200, chartSng.length - 1))
+			sentLength += chunk.length
+			response.write(chunk)
+			await new Promise(resolve => setImmediate(resolve))
+		}
+	}
 }
 
 function sendNotFound(response: http.ServerResponse) {
