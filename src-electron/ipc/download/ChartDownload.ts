@@ -196,7 +196,7 @@ export class ChartDownload {
 				throwWhenCanceled(reject)
 				let downloadedByteCount = BigInt(0)
 				response.on('end', resolve)
-				response.on('error', err => reject(err))
+				response.on('error', err => this.closeFiles().then(() => reject(err)))
 				response.on('data', data => {
 					downloadedByteCount += BigInt(data.length)
 					const downloadPercent = _.round(100 * Number(downloadedByteCount / BigInt(1000)) / Number(fileSize / BigInt(1000)), 1)
@@ -236,14 +236,7 @@ export class ChartDownload {
 					}
 				})
 
-				sngStream.on('error', err => {
-					if (err instanceof Error && err.message === 'aborted') {
-						// Errors from cancelling downloads are intentional
-						resolve()
-					} else {
-						reject(err)
-					}
-				})
+				sngStream.on('error', err => this.closeFiles().then(() => reject(err)))
 
 				sngStream.start()
 			})

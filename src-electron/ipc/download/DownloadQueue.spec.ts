@@ -169,6 +169,31 @@ describe.each<FormatCase>([
 		expect(readFiles(library)).toEqual(downloaded)
 	})
 
+	it('downloads the whole chart again when a download that lost its connection is retried', async () => {
+		respond = response => {
+			const sendMore = sendHalfOfChart(response)
+			let downloadingCount = 0
+			app.onUpdate = update => {
+				updates.push(update)
+				if (update.header.startsWith('Downloading')) {
+					downloadingCount++
+					sendMore()
+					if (downloadingCount === 2) { response.destroy() }
+				}
+			}
+		}
+		queue.add('a', false, chart)
+		expect(await update('error', 'done')).toMatchObject({ type: 'error' })
+		expect(readdirSync(library)).toEqual([])
+
+		respond = sendChart
+		retry('a')
+
+		await update('done', 'error')
+		expect(readFiles(library)).toEqual(downloaded)
+		expect(temporaryFiles()).toEqual([])
+	})
+
 	it('stops a retry when the destination became occupied after the download failed', async () => {
 		respond = sendNotFound
 		queue.add('a', false, chart)
