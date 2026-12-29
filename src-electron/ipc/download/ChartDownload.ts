@@ -1,21 +1,23 @@
 import { randomUUID } from 'crypto'
 import EventEmitter from 'events'
 import { createWriteStream } from 'fs'
-import { ensureDir, move, remove } from 'fs-extra'
-import { access, constants } from 'fs/promises'
+import { ensureDir, remove } from 'fs-extra'
+import { access, constants, lstat } from 'fs/promises'
 import { IncomingMessage } from 'http'
 import https from 'https'
 import _ from 'lodash'
 import { SngStream } from 'parse-sng'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { Readable } from 'stream'
 import { ReadableStream } from 'stream/web'
 import { inspect } from 'util'
 
 import { tempPath } from '../../../src-shared/Paths.js'
 import { ChartFolderFields } from '../../../src-shared/interfaces/download.interface.js'
+import { Settings } from '../../../src-shared/Settings.js'
 import { resolveChartFolderName } from '../../../src-shared/UtilFunctions.js'
 import { getSettings } from '../SettingsHandler.ipc.js'
+import { placeWithoutReplacing } from './placeWithoutReplacing.js'
 
 export interface DownloadMessage {
 	header: string
@@ -60,6 +62,7 @@ export class ChartDownload {
 	private tempPath: string
 
 	private chartFolderPath: string
+	private destinationPath: string
 	private isSng: boolean
 	private downloadVideos: boolean
 
@@ -84,7 +87,9 @@ export class ChartDownload {
 	 *
 	 * Downloads the chart to a temporary directory.
 	 *
-	 * Moves the chart to the target directory.
+	 * Moves the chart to the target directory, unless something is there by then.
+	 *
+	 * Deletes the temporary directory.
 	 */
 	async startOrRetry() {
 		try {
@@ -92,9 +97,16 @@ export class ChartDownload {
 				case 0: await this.checkFilesystem(); this.stepCompletedCount++; if (this._canceled) { return } // break omitted
 				case 1: await this.downloadChart(); this.stepCompletedCount++; if (this._canceled) { return } // break omitted
 				case 2: await this.transferChart(); this.stepCompletedCount++; if (this._canceled) { return } // break omitted
+				case 3: await this.deleteTempFolder(); this.stepCompletedCount++; if (this._canceled) { return } // break omitted
 			}
+			this.showProgress.cancel()
+			this.eventEmitter.emit('end', this.destinationPath)
 		} catch (err) {
 			this.showProgress.cancel()
+			if (this._canceled) {
+				this.cancel() // Files that were in use when it was canceled may still be in the temp folder
+				return
+			}
 			if (err.header && (err.body || err.body === '')) {
 				this.eventEmitter.emit('error', err)
 			} else {
@@ -119,13 +131,7 @@ export class ChartDownload {
 		const settings = await getSettings()
 		if (this._canceled) { return }
 
-		// Get the default library path from libraryFolders, or fallback to legacy libraryPath
-		const defaultFolder = settings.libraryFolders?.find(f => f.isDefault) ?? settings.libraryFolders?.[0]
-		const libraryPath = defaultFolder?.path ?? settings.libraryPath
-
-		if (!libraryPath) {
-			throw { header: 'Library folder not specified', body: 'Please go to the settings to set your library folder.' }
-		}
+		const libraryPath = getLibraryPath(settings)
 
 		try {
 			this.showProgress('Checking library path...')
@@ -139,17 +145,17 @@ export class ChartDownload {
 		this.downloadVideos = settings.downloadVideos
 		this.chartFolderPath = resolveChartFolderName(settings.chartFolderName, this.chart) + (this.isSng ? '.sng' : '')
 		this.showProgress('Checking for any duplicate charts...')
-		const destinationPath = join(libraryPath, this.chartFolderPath)
-		const isDuplicate = await access(destinationPath, constants.F_OK).then(() => true).catch(() => false)
+		await throwIfOccupied(join(libraryPath, this.chartFolderPath))
 		if (this._canceled) { return }
-		if (isDuplicate) {
-			throw { header: 'This chart already exists in your library folder', body: destinationPath, isPath: true }
-		}
 
 		this.tempPath = join(tempPath, randomUUID()) + (this.isSng ? '.sng' : '')
 	}
 
 	private async downloadChart() {
+		// A retry starts here, and the destination may have become occupied since it was first checked
+		await throwIfOccupied(join(getLibraryPath(await getSettings()), this.chartFolderPath))
+		if (this._canceled) { return }
+
 		const downloadNovideoVersion = this.hasVideoBackground && !this.downloadVideos
 		const { response, abortController } = await getDownloadStream(this.md5, downloadNovideoVersion)
 		const fileSize = BigInt(response.headers['content-length']!)
@@ -222,36 +228,46 @@ export class ChartDownload {
 		const settings = await getSettings()
 		if (this._canceled) { return }
 
-		// Get the default library path from libraryFolders, or fallback to legacy libraryPath
-		const defaultFolder = settings.libraryFolders?.find(f => f.isDefault) ?? settings.libraryFolders?.[0]
-		const libraryPath = defaultFolder?.path ?? settings.libraryPath
+		this.destinationPath = join(getLibraryPath(settings), this.chartFolderPath)
 
 		this.showProgress('Moving chart to library folder...', 100)
 		await new Promise<void>(resolve => setTimeout(resolve, 200)) // Delay for OS file processing
-		await new Promise<void>((resolve, reject) => {
-			if (libraryPath) {
-				const destinationPath = join(libraryPath, this.chartFolderPath)
-				move(this.tempPath, destinationPath, { overwrite: true }, err => {
-					if (err) {
-						reject({ header: 'Failed to move chart to library folder', body: inspect(err) })
-					} else {
-						resolve()
-					}
-				})
-			} else {
-				reject({ header: 'Library folder not specified', body: 'Please go to the settings to set your library folder.' })
-			}
-		})
+		if (this._canceled) { return }
+		try {
+			await ensureDir(dirname(this.destinationPath))
+			await placeWithoutReplacing(this.tempPath, this.destinationPath, () => this._canceled)
+		} catch (err) {
+			await throwIfOccupied(this.destinationPath)
+			throw { header: 'Failed to move chart to library folder', body: inspect(err) }
+		}
+	}
 
+	private async deleteTempFolder() {
 		this.showProgress('Deleting temporary folder...')
 		try {
 			await remove(this.tempPath)
 		} catch (err) {
 			throw { header: 'Failed to delete temporary folder', body: inspect(err) }
 		}
+	}
+}
 
-		this.showProgress.cancel()
-		this.eventEmitter.emit('end', join(libraryPath!, this.chartFolderPath))
+/**
+ * @returns the default library path from `libraryFolders`, or the legacy `libraryPath`.
+ */
+function getLibraryPath(settings: Settings) {
+	const defaultFolder = settings.libraryFolders?.find(f => f.isDefault) ?? settings.libraryFolders?.[0]
+	const libraryPath = defaultFolder?.path ?? settings.libraryPath
+	if (!libraryPath) {
+		throw { header: 'Library folder not specified', body: 'Please go to the settings to set your library folder.' }
+	}
+	return libraryPath
+}
+
+async function throwIfOccupied(destinationPath: string) {
+	const isOccupied = await lstat(destinationPath).then(() => true).catch(() => false)
+	if (isOccupied) {
+		throw { header: 'This chart already exists in your library folder', body: destinationPath, isPath: true }
 	}
 }
 

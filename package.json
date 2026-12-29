@@ -23,7 +23,7 @@
     "build:mac": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build --mac",
     "build:linux": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build --linux",
     "release": "ng build -c production && tsc -p src-electron/tsconfig.electron.json && node src-electron/rename-to-mjs.js && electron-builder build",
-    "test": "ng test --watch=false",
+    "test": "ng test --watch=false && vitest run --dir src-electron",
     "postinstall": "electron-rebuild"
   },
   "dependencies": {
@@ -48,6 +48,7 @@
     "eventemitter3": "^5.0.4",
     "exceljs": "^4.4.0",
     "fs-extra": "^11.3.3",
+    "koffi": "^2.16.4",
     "lodash": "^4.17.23",
     "parse-sng": "4.0.3",
     "rxjs": "^7.8.2",

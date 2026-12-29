@@ -4,7 +4,8 @@
 		"output": "release/"
 	},
 	"files": [
-		"dist/**/*"
+		"dist/**/*",
+		"!**/node_modules/koffi/build/koffi/!(${platform}_*)/**"
 	],
 	"publish": {
 		"provider": "github",
@@ -31,7 +32,8 @@
 				]
 			}
 		],
-		"icon": "dist/angular/browser/assets/images/system/icons/mac/icon.icns"
+		"icon": "dist/angular/browser/assets/images/system/icons/mac/icon.icns",
+		"x64ArchFiles": "**/koffi.node"
 	},
 	"linux": {
 		"compression": "maximum",

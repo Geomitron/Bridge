@@ -7,6 +7,9 @@
   "include": [
     "./**/*.ts"
   ],
+  "exclude": [
+    "./**/*.spec.ts"
+  ],
   "compilerOptions": {
 		"target": "ESNext",
 		"module": "ESNext",

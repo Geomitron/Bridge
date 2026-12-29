@@ -77,6 +77,8 @@ export class DownloadQueue {
 			currentDownload.cancel()
 			this.downloadRunning = false
 		}
+		// A stopped download keeps its files for a retry; delete them now that there won't be one
+		this.retryQueue.concat(this.erroredQueue).find(cd => cd.md5 === md5)?.cancel()
 		this.downloadQueue = this.downloadQueue.filter(cd => cd.md5 !== md5)
 		this.retryQueue = this.retryQueue.filter(cd => cd.md5 !== md5)
 		this.erroredQueue = this.erroredQueue.filter(cd => cd.md5 !== md5)
