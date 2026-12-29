@@ -17,7 +17,7 @@ vi.mock('electron', () => ({ app: { getPath: () => app.userData } }))
 let library: string
 
 // Lets a test act in the instant before the chart is placed, delay or fail the writing, closing, and deletion of temporary files, and make
-// the library act as if it were on another drive, or on one that can't guarantee that a rename replaces nothing
+// the library act as if it were on another drive, or on one that can't guarantee that a rename replaces nothing or can't create hard links
 const files = vi.hoisted(() => ({
 	beforePlacing: null as (() => void) | null,
 	beforeWriting: null as ((path: string) => Promise<void>) | null,
@@ -25,6 +25,7 @@ const files = vi.hoisted(() => ({
 	deletion: Promise.resolve(),
 	isOtherDrive: false,
 	hasExclusiveRename: true,
+	linkErrorCode: null as string | null,
 }))
 vi.mock('fs', async importOriginal => {
 	const fs = await importOriginal<typeof import('fs')>()
@@ -46,7 +47,12 @@ vi.mock('fs', async importOriginal => {
 			},
 		},
 	})
-	return { ...fs, createWriteStream }
+	const linkSync: typeof fs.linkSync = (from, to) => {
+		const code = files.linkErrorCode
+		if (code) { throw Object.assign(new Error(`${code}: link`), { code, syscall: 'link' }) }
+		fs.linkSync(from, to)
+	}
+	return { ...fs, createWriteStream, linkSync }
 })
 vi.mock('fs-extra', async importOriginal => {
 	const fsExtra = await importOriginal<typeof import('fs-extra')>()
@@ -153,6 +159,7 @@ beforeEach(async () => {
 	files.deletion = Promise.resolve()
 	files.isOtherDrive = false
 	files.hasExclusiveRename = true
+	files.linkErrorCode = null
 	queue = new downloads.DownloadQueue()
 	uncaughtErrors.length = 0
 })
@@ -607,6 +614,35 @@ it('keeps a chart folder that the library cannot safely take, and puts it in ano
 	expect(await update('error', 'done')).toMatchObject({ type: 'done', body: join(otherLibrary, 'Artist - Song (Charter)') })
 	expect(readdirSync(join(otherLibrary, 'Artist - Song (Charter)')).sort()).toEqual(['notes.chart', 'song.ini', 'song.opus'])
 	expect(requests).toEqual(['a'])
+})
+
+describe('A .sng file that a drive without an exclusive rename cannot hard link either', () => {
+	it.each([
+		{ code: 'ENOTSUP', failure: 'unsupported' },
+		{ code: 'ENOSYS', failure: 'unsupported' },
+		// Windows retries these for 10 seconds, because another program may have the file open
+		...process.platform === 'win32' ? [] : [
+			{ code: 'EPERM', failure: 'placement' }, // Either there are no hard links, or they aren't permitted
+			{ code: 'EACCES', failure: 'access' },
+		],
+	])('is kept for a retry after $code, reported as $failure', async ({ code, failure }) => {
+		await setSettings({ ...defaultSettings, isSng: true, libraryFolders: [{ path: library, isDefault: true }] })
+		files.hasExclusiveRename = false
+		files.linkErrorCode = code
+		queue.add('a', false, chart)
+
+		expect(await update('error', 'done')).toMatchObject({ failure, body: expect.stringContaining(code) })
+		expect(readdirSync(library)).toEqual([])
+		expect(temporaryFiles()).toHaveLength(1)
+
+		files.linkErrorCode = null
+		retry('a')
+
+		expect(await update('error', 'done')).toMatchObject({ type: 'done' })
+		expect(readFiles(library)).toEqual({ 'Artist - Song (Charter).sng': chartSng.toString('latin1') })
+		expect(temporaryFiles()).toEqual([])
+		expect(requests).toEqual(['a'])
+	})
 })
 
 /** Retries the download, and forgets the updates from before the retry. */

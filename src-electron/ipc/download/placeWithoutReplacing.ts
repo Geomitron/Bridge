@@ -36,9 +36,27 @@ async function moveInOneStep(source: string, destination: string, isCanceled: ()
 			renameWithoutReplacing(source, destination)
 		} catch (err) {
 			if (err.code !== 'ENOTSUP' || !isFile) { throw err }
-			linkSync(source, destination) // Can't replace anything either, but only works for files
+			linkWithoutReplacing(source, destination)
 		}
 	})
+}
+
+/**
+ * Like an exclusive rename, this can't replace anything, but it only works for files, and `source` remains.
+ */
+function linkWithoutReplacing(source: string, destination: string) {
+	try {
+		linkSync(source, destination)
+	} catch (err) {
+		if (err.code === 'ENOSYS') {
+			throw Object.assign(new Error(err.message, { cause: err }), { code: 'ENOTSUP' })
+		}
+		if (err.code === 'EPERM' && process.platform !== 'win32') {
+			// Either the file system has no hard links, or this one isn't permitted, so the caller can't rely on the code
+			throw new Error(err.message, { cause: err })
+		}
+		throw err
+	}
 }
 
 /**
