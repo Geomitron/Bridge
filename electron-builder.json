@@ -36,7 +36,7 @@
 		"x64ArchFiles": "**/koffi.node"
 	},
 	"linux": {
-		"compression": "maximum",
+		"compression": "normal",
 		"target": [
 			"AppImage",
 			"flatpak"
